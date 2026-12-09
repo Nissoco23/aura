@@ -26,6 +26,7 @@
 #include "hv_platform.h"
 #include "hv_power.h"
 #include "hv_scanout.h"
+#include "hv_sep_j804.h"
 #include "windows_gpu_fw.h"
 #include "windows_n1.h"
 #include "malloc.h"
@@ -1614,6 +1615,16 @@ int hv_boot_windows_mu_standalone(void *mu_image, size_t mu_size)
             return -1;
         }
     }
+
+#ifdef WINDOWS_TOUCHID
+    /*
+     * Touch ID (hv_sep_j804.c): SEP mailbox and GPIO aliases, the read-only handoff and the
+     * dart-sep DMA arena for AppleMesaBio. After the MMIO map (its hooks sit on top of it) and
+     * before guest RAM is placed (its buffers come from Aura's heap). Not fatal.
+     */
+    if (chip_id == T8142 && hv_sep_j804_prepare() < 0)
+        printf("HV: standalone Touch ID setup failed (non-fatal)\n");
+#endif
 
     /*
      * J813/J815 N1 Wi-Fi/Bluetooth: train the link and take the controller (windows_n1.c), as

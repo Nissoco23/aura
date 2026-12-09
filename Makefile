@@ -140,6 +140,11 @@ endif
 ifeq ($(WINDOWS_UNIFIED_DISPLAY),1)
 CFG += WINDOWS_UNIFIED_DISPLAY
 endif
+# Windows (J813) winmu= boot: set up the Secure Enclave and the Mesa sensor for AppleMesaBio
+# (hv_sep_j804.c); xART is copied before Windows takes NVMe and served read-only.
+ifeq ($(WINDOWS_TOUCHID),1)
+CFG += WINDOWS_TOUCHID
+endif
 # Select an ESP-loaded image and omit the embedded Stage 1 configuration.
 # Transport and handoff special cases remain scoped to their supported chips;
 # the option does not imply hardware qualification on every platform.

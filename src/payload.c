@@ -15,6 +15,9 @@
 #include "heapblock.h"
 #if defined(AURA_WINDOWS) && defined(ESP_STAGE2)
 #include "hv/windows/hv.h"
+#ifdef WINDOWS_TOUCHID
+#include "hv/windows/hv_sep_j804.h"
+#endif
 #endif
 #include "kboot.h"
 #include "mitigations.h"
@@ -587,6 +590,11 @@ int payload_run(void)
          * that starts it itself: controller shut down, firmware asleep, CPU stopped, ANS reset
          * with its power and iBoot's SART entries kept, after a HELLO probe from cold.
          */
+#ifdef WINDOWS_TOUCHID
+        /* Touch ID's xART store, while this stage still owns NVMe; Windows owns it afterwards. */
+        if (chip_id == T8142 && hv_sep_j804_snapshot_xart_nvme() < 0)
+            printf("Payload: winmu: no xART copy; Touch ID will run without xART\n");
+#endif
         bool ans_handed_on;
         if (chip_id == T8142) {
             nvme_request_normal_shutdown();
