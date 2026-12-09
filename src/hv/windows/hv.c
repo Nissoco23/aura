@@ -1562,6 +1562,20 @@ int hv_boot_windows_mu_standalone(void *mu_image, size_t mu_size)
     u64 flags = HV_WINDOWS_TSO;
     if ((cur_boot_args.video.depth & 0xff) == 30)
         flags |= HV_WINDOWS_FB_SHADOW;
+    /*
+     * T8142 (J813/J815), the resident bits the tethered launcher runs these boards with:
+     * the absent-PMUv3 UNDEF recovery ("t8142-experimental"), and the keyboard/trackpad
+     * MTP handoff on a board with an MTP profile (its staging reservation is kept below
+     * guest RAM, see the layout below). hv_init() refuses the boot if the MTP handoff fails.
+     */
+    u64 mtp_stage = 0, mtp_stage_size = 0;
+    if (chip_id == T8142) {
+        if (hv_absent_pmuv3())
+            flags |= HV_WINDOWS_GUEST_COMPAT;
+        if (hv_soc_caps_get()->supports_mtp_handoff &&
+            hv_windows_mtp_reservation(&mtp_stage, &mtp_stage_size))
+            flags |= HV_WINDOWS_MTP;
+    }
     if (hv_windows_configure(flags) < 0) {
         printf("HV: standalone hv_windows_configure(0x%lx) failed\n", flags);
         standalone_mu_active = false;
@@ -1601,7 +1615,18 @@ int hv_boot_windows_mu_standalone(void *mu_image, size_t mu_size)
      * mirroring proxyclient/aura/hv/__init__.py.
      */
     u64 mem_top = cur_boot_args.phys_base + cur_boot_args.mem_size;
-    u64 guest_phys_base = ALIGN_UP(heapblock_high_water() + (64UL << 20), 16UL << 20);
+    u64 guest_phys_base = heapblock_high_water() + (64UL << 20);
+    if (flags & HV_WINDOWS_MTP) {
+        /* The MTP staging pages stay out of Aura's heap and out of guest RAM. */
+        if (heapblock_high_water() > mtp_stage) {
+            printf("HV: standalone heap reaches the MTP staging pages at 0x%lx\n", mtp_stage);
+            standalone_mu_active = false;
+            return -1;
+        }
+        if (guest_phys_base < mtp_stage + mtp_stage_size)
+            guest_phys_base = mtp_stage + mtp_stage_size;
+    }
+    guest_phys_base = ALIGN_UP(guest_phys_base, 16UL << 20);
     size_t adt_cap = ALIGN_UP(cur_boot_args.devtree_size + SZ_16K, SZ_16K);
     size_t guest_adt_size = cur_boot_args.devtree_size;
     u64 cursor = guest_phys_base + (16UL << 20);
@@ -1628,6 +1653,17 @@ int hv_boot_windows_mu_standalone(void *mu_image, size_t mu_size)
             !hv_windows_adt_set_or_insert(guest_adt, &guest_adt_size, adt_cap, "/chosen",
                                           HV_WINDOWS_GPU_FW_PROPERTY, &gpu_fw, sizeof(gpu_fw))) {
             printf("HV: standalone failed to insert /chosen/%s\n", HV_WINDOWS_GPU_FW_PROPERTY);
+        }
+    }
+    if (hv_soc_caps_get()->supports_mtp_handoff) {
+        /* Mu publishes MTP0 (and reserves the staging pages) only for exactly u32 0. */
+        u32 mtp_disabled = (flags & HV_WINDOWS_MTP) ? 0 : 1;
+        if (!hv_windows_adt_set_or_insert(guest_adt, &guest_adt_size, adt_cap, "/chosen",
+                                          "aura,windows-mtp-disabled", &mtp_disabled,
+                                          sizeof(mtp_disabled))) {
+            printf("HV: standalone failed to insert /chosen/aura,windows-mtp-disabled\n");
+            standalone_mu_active = false;
+            return -1;
         }
     }
     memcpy(mu_base, mu_image, mu_size);

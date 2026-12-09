@@ -326,6 +326,22 @@ bool hv_windows_mtp_stop(void)
     return !__atomic_load_n(&mtp.failed, __ATOMIC_ACQUIRE);
 }
 
+/*
+ * The board's staging reservation [*base, *base + *size), for a boot that lays out guest RAM itself
+ * (hv_boot_windows_mu_standalone()). False when the board has no MTP handoff profile.
+ */
+bool hv_windows_mtp_reservation(u64 *base, u64 *size)
+{
+    u32 length;
+    const char *model = adt_getprop(adt, 0, "model", &length);
+    const struct mtp_board_profile *b = select_board(model, length);
+    if (!b)
+        return false;
+    *base = b->stage_pa;
+    *size = MTP_RESERVE_SIZE;
+    return true;
+}
+
 bool hv_windows_mtp_prepare(void)
 {
     if (!hv_windows_mtp_enabled())
