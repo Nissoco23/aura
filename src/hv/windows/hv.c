@@ -28,6 +28,7 @@
 #include "hv_scanout.h"
 #include "windows_gpu_fw.h"
 #include "malloc.h"
+#include "mcc.h"
 #include "memory.h"
 #include "mtp_handoff.h"
 #include "nvme.h"
@@ -1664,6 +1665,26 @@ int hv_boot_windows_mu_standalone(void *mu_image, size_t mu_size)
                 standalone_mu_active = false;
                 return -1;
             }
+        }
+    }
+    /*
+     * As the tethered launcher does (proxyclient/aura/hv RAM-LOW + RAM-HIGH): DRAM above the
+     * boot_args window up to the installed size too (iBoot's buffers there, the GPU and display
+     * firmware among them), RAM-LOW already being in the identity map below phys_base. Then
+     * take the MCC TZ carveouts back out of both.
+     */
+    if (mem_size_actual <= UINT64_MAX - ram_base && ram_base + mem_size_actual > mem_top &&
+        hv_map_hw(mem_top, mem_top, ram_base + mem_size_actual - mem_top) < 0) {
+        printf("HV: failed to map DRAM [0x%lx, 0x%lx)\n", mem_top, ram_base + mem_size_actual);
+        standalone_mu_active = false;
+        return -1;
+    }
+    for (size_t i = 0; i < mcc_carveout_count; i++) {
+        if (mcc_carveouts[i].size && hv_unmap(mcc_carveouts[i].base, mcc_carveouts[i].size) < 0) {
+            printf("HV: failed to unmap TZ carveout [0x%lx, +0x%lx)\n", mcc_carveouts[i].base,
+                   mcc_carveouts[i].size);
+            standalone_mu_active = false;
+            return -1;
         }
     }
 
