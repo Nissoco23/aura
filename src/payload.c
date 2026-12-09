@@ -15,6 +15,9 @@
 #include "heapblock.h"
 #if defined(AURA_WINDOWS) && defined(ESP_STAGE2)
 #include "hv/windows/hv.h"
+#ifdef WINDOWS_TOUCHID
+#include "hv/windows/hv_sep_j804.h"
+#endif
 #endif
 #include "kboot.h"
 #include "mitigations.h"
@@ -589,6 +592,11 @@ int payload_run(void)
          * (iBoot's session, and the host-launched resident's nvme_prepare_wake_handoff()).
          * A stopped CPU would send Mu down its COLD path, which has not worked on J813.
          */
+#ifdef WINDOWS_TOUCHID
+        /* Touch ID's xART store, while this stage still owns NVMe; Windows owns it afterwards. */
+        if (chip_id == T8142 && hv_sep_j804_snapshot_xart_nvme() < 0)
+            printf("Payload: winmu: no xART copy; Touch ID will run without xART\n");
+#endif
         bool ans_handed_on;
         if (chip_id == T8142) {
             ans_handed_on = nvme_prepare_wake_handoff(NULL) == 0;
