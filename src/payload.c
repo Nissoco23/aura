@@ -581,7 +581,22 @@ int payload_run(void)
             return -1;
         }
         secboot_measure("esp-winmu", mu_img, mu_size, SECBOOT_UNSIGNED);
-        if (!nvme_shutdown()) {
+        /*
+         * Mu's ANS DXE, then Windows' AppleNvme, start ANS themselves and power nothing on.
+         * On T8142 nvme_shutdown() gates ANS's storage power off, so hand ANS on as iBoot
+         * does: controller shut down and disabled, RTKit quiesced, CPU left running. Mu's
+         * AppleNANDStorageDxe then takes its WAKE path, the only one seen to work on T8142
+         * (iBoot's session, and the host-launched resident's nvme_prepare_wake_handoff()).
+         * A stopped CPU would send Mu down its COLD path, which has not worked on J813.
+         */
+        bool ans_handed_on;
+        if (chip_id == T8142) {
+            ans_handed_on = nvme_prepare_wake_handoff(NULL) == 0;
+        } else {
+            ans_handed_on = nvme_shutdown();
+        }
+        if (!ans_handed_on) {
+            printf("Payload: winmu: ANS could not be handed on to Mu\n");
             rust_free_image(mu_img, mu_size);
             return -1;
         }

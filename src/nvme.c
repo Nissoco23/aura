@@ -2223,9 +2223,18 @@ int nvme_prepare_wake_handoff(void (*while_live)(void))
         return -1;
     }
     if (nvme_initialized) {
+        /* This stage's own session (the winmu ESP Stage 2 after reading Mu): quiesce it. */
         nvme_quiesce_for_next = true;
         nvme_request_normal_shutdown();
-        return nvme_shutdown() ? 0 : -1;
+        if (!nvme_shutdown()) {
+            printf("nvme: wake handoff: this stage's ANS session couldn't be quiesced\n");
+            return -1;
+        }
+        bool live = nvme_asc && asc_cpu_running(nvme_asc);
+        printf("nvme: wake handoff: this stage's ANS session %s, RTKit quiesced, controller "
+               "shut down and disabled\n",
+               live ? "running" : "NOT running");
+        return live ? 0 : -1;
     }
 
     asc_dev_t *asc = asc_init("/arm-io/ans");
@@ -2239,8 +2248,9 @@ int nvme_prepare_wake_handoff(void (*while_live)(void))
         return 0;
     }
     /*
-     * Stopped with its storage power on: a stage handed it on reset for a cold start (the winmu
-     * ESP Stage 2's nvme_cold_handoff()). Its firmware isn't resuming a power-off; leave it.
+     * Stopped with its storage power on: a stage handed it on reset for a cold start
+     * (nvme_cold_handoff(), as the SPTM-virt path does). Its firmware isn't resuming a
+     * power-off; leave it.
      */
     int gate_off = nvme_t8142_storage_gate_off();
     if (gate_off != 1) {
