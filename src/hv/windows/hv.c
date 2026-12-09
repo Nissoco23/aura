@@ -1628,6 +1628,11 @@ int hv_boot_windows_mu_standalone(void *mu_image, size_t mu_size)
         if (hv_soc_caps_get()->supports_mtp_handoff &&
             hv_windows_mtp_reservation(&mtp_stage, &mtp_stage_size))
             flags |= HV_WINDOWS_MTP;
+#ifndef WINDOWS_CPPC
+        /* Manual DVFS (Mu's AURA8142, aura,windows-cpufreq-v1 below) unless CPPC owns it. */
+        if (hv_soc_caps_get()->supports_cpufreq_hvc)
+            flags |= HV_WINDOWS_CPUFREQ;
+#endif
     }
     if (hv_windows_configure(flags) < 0) {
         printf("HV: standalone hv_windows_configure(0x%lx) failed\n", flags);
@@ -1724,6 +1729,19 @@ int hv_boot_windows_mu_standalone(void *mu_image, size_t mu_size)
     if (n1_ok && !hv_windows_adt_set_or_insert(guest_adt, &guest_adt_size, adt_cap, "/chosen",
                                                "aura,windows-n1-v1", n1_desc, sizeof(n1_desc)))
         printf("HV: standalone failed to insert /chosen/aura,windows-n1-v1; no N1\n");
+    if (chip_id == T8142) {
+        /*
+         * Mu's AURA8142 gets the CPU frequency controllers only for exactly u32 1, written when
+         * this boot owns them for it; 0 otherwise, so an inherited value never reaches Mu.
+         */
+        u32 cpufreq = (flags & HV_WINDOWS_CPUFREQ) ? 1 : 0;
+        if (!hv_windows_adt_set_or_insert(guest_adt, &guest_adt_size, adt_cap, "/chosen",
+                                          "aura,windows-cpufreq-v1", &cpufreq, sizeof(cpufreq))) {
+            printf("HV: standalone failed to insert /chosen/aura,windows-cpufreq-v1\n");
+            standalone_mu_active = false;
+            return -1;
+        }
+    }
     if (hv_soc_caps_get()->supports_mtp_handoff) {
         /* Mu publishes MTP0 (and reserves the staging pages) only for exactly u32 0. */
         u32 mtp_disabled = (flags & HV_WINDOWS_MTP) ? 0 : 1;
