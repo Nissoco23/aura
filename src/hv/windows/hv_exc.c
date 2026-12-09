@@ -3297,7 +3297,7 @@ void hv_exc_irq(struct exc_info *ctx)
                    "(hcr 0x%lx)\n",
                    irq, guest_irq, (int)smp_id(), mrs(HCR_EL2));
         }
-        hv_gic_cpuif_set_pending(guest_irq);
+        hv_gic_cpuif_set_pending_spi(guest_irq);
         return;
     }
 
