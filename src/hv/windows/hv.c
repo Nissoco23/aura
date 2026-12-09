@@ -1282,6 +1282,15 @@ static bool hv_windows_apply_ecpu(void)
                hv_windows_ecpu_state);
         return false;
     }
+#ifdef WINDOWS_PCPU_STATE
+    if (cpufreq_t8142_raise_pcpu(WINDOWS_PCPU_STATE)) {
+        printf("HV: P boot state %u not applied; P stays at the handoff\n", WINDOWS_PCPU_STATE);
+    } else {
+        printf("HV: E cluster at command state %u (%u kHz table entry), P cluster at state %u\n",
+               hv_windows_ecpu_state, hv_windows_ecpu_khz, WINDOWS_PCPU_STATE);
+        return true;
+    }
+#endif
     printf("HV: E cluster at command state %u (%u kHz table entry), P cluster unchanged\n",
            hv_windows_ecpu_state, hv_windows_ecpu_khz);
     return true;
@@ -1613,6 +1622,19 @@ int hv_boot_windows_mu_standalone(void *mu_image, size_t mu_size)
         standalone_mu_active = false;
         return -1;
     }
+#ifdef WINDOWS_ECPU_STATE
+    /*
+     * T8142 boot cluster clocks (Makefile WINDOWS_ECPU_STATE / WINDOWS_PCPU_STATE): firmware
+     * hands over E at 972 MHz and P at 3516 MHz and no Windows driver raises them. The states
+     * are applied once at guest entry (hv_windows_apply_ecpu()); firmware CLPC/PMP keeps its
+     * own power and thermal limits.
+     */
+    if (hv_soc_caps_get()->supports_t8142_ecpu_cfg &&
+        hv_windows_configure_ecpu(WINDOWS_ECPU_STATE,
+                                  cpufreq_t8142_ecpu_khz(WINDOWS_ECPU_STATE)) < 0)
+        printf("HV: standalone E boot state %u not in the ADT table; firmware's kept\n",
+               WINDOWS_ECPU_STATE);
+#endif
 
     if (hv_init() < 0) {
         printf("HV: standalone hv_init() failed\n");
