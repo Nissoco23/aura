@@ -135,6 +135,11 @@ CFG += CHAINLOADING
 CARGO_FLAGS += --features chainload
 endif
 
+# Windows (J813): set up the Secure Enclave and the Mesa sensor for AppleMesaBio (hv_sep_j804.c).
+# xART is copied while aura still owns NVMe and served from that copy.
+ifeq ($(WINDOWS_TOUCHID),1)
+CFG += WINDOWS_TOUCHID
+endif
 # Select an ESP-loaded image and omit the embedded Stage 1 configuration.
 # Transport and handoff special cases remain scoped to their supported chips;
 # the option does not imply hardware qualification on every platform.
