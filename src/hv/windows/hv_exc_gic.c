@@ -1165,6 +1165,58 @@ void hv_gic_cpuif_set_pending(u32 intid)
     hv_gic_cpuif_sync_vi();
 }
 
+/*
+ * A physical SPI the AIC presented on this CPU, pended on the CPU interface the guest routed it
+ * to (GICD_IROUTER<n>, Arm IHI 0069).  AIC3 has no per-line CPU target (aic_set_affinity() is
+ * AIC1 only), so it raises a line on whichever core it picks; pending it there, as
+ * hv_gic_cpuif_set_pending() does, hands Windows an SPI on a processor it did not connect the
+ * interrupt on.  NT then has no KINTERRUPT for the vector there and stops with bug check 0x12,
+ * TRAP_CAUSE_UNKNOWN (1 = unexpected interrupt, vector): J813, WinPE with AppleNvme on INTID
+ * 996, 2026-12-09, the first time AIC line 1155 fired on CPUs 4 and 6.
+ *
+ * IRM = 1 (any participating CPU) keeps it here.  A target that is not up, or an IROUTER that
+ * names no CPU, falls back to this CPU, which is the previous behaviour.
+ */
+void hv_gic_cpuif_set_pending_spi(u32 intid)
+{
+    int self = smp_id();
+
+    if (intid < 32 || intid >= HV_GIC_MAX_INTID || self >= MAX_CPUS || !gic_cpuif[self].valid) {
+        hv_gic_cpuif_set_pending(intid);
+        return;
+    }
+
+    u64 mpidr[MAX_CPUS] = {0};
+    u64 candidates = 0;
+    for (u16 frame = 0; frame < hv_vgic3_num_cpus(); frame++) {
+        int cpu = hv_vgic3_cpu_for_frame(frame);
+        if (cpu < 0 || cpu >= MAX_CPUS || !gic_cpuif[cpu].valid)
+            continue;
+        /* The boot CPU never sets the spin-table alive flag (see hv_gic_cpuif_send_sgi). */
+        if (cpu != self && cpu != boot_cpu_idx && !smp_is_alive(cpu))
+            continue;
+        mpidr[cpu] = smp_get_mpidr(cpu);
+        candidates |= BIT(cpu);
+    }
+    candidates |= BIT(self);
+    mpidr[self] = smp_get_mpidr(self);
+
+    int target = vdev_spi_route(hv_vgic3_spi_route(intid), self, self, mpidr, candidates, MAX_CPUS);
+    if (target < 0 || target == self) {
+        hv_gic_cpuif_set_pending(intid);
+        return;
+    }
+
+    static bool forward_logged[MAX_CPUS];
+    if (!forward_logged[target]) {
+        forward_logged[target] = true;
+        printf("HV: T8142: SPI %u raised on CPU %d, pended on CPU %d as GICD_IROUTER routes it\n",
+               intid, self, target);
+    }
+    hv_gic_pending_set(&gic_cpuif[target], intid);
+    hv_kick_cpu(target);
+}
+
 void hv_gic_cpuif_clear_pending(u32 intid)
 {
     struct hv_gic_cpuif *s = hv_gic_cpuif_this();
