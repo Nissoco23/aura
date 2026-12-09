@@ -1446,6 +1446,24 @@ static void hv_windows_standalone_prepare_restart(void)
     }
 }
 
+/* PSCI SYSTEM_RESET (2) restarts, SYSTEM_OFF (1) powers off (restarting if that fails). */
+static void __attribute__((noreturn)) hv_windows_standalone_end(int status)
+{
+    if (status == 2) {
+#ifdef ESP_STAGE2
+        hv_logstrip_clean_exit();
+#endif
+        printf("\nHV: STANDALONE SYSTEM_RESET\n");
+        hv_windows_standalone_prepare_restart();
+    } else {
+        printf("\nHV: STANDALONE SYSTEM_OFF\n");
+        hv_windows_standalone_power_off();
+    }
+    flush_and_reboot();
+    while (1)
+        sysop("wfe");
+}
+
 int hv_boot_windows_mu_standalone(void *mu_image, size_t mu_size)
 {
     if (!mu_image || !mu_size) {
@@ -1577,6 +1595,11 @@ int hv_boot_windows_mu_standalone(void *mu_image, size_t mu_size)
         if (hv_soc_caps_get()->supports_mtp_handoff &&
             hv_windows_mtp_reservation(&mtp_stage, &mtp_stage_size))
             flags |= HV_WINDOWS_MTP;
+#ifdef WINDOWS_NESTED_EL2
+        /* A virtual EL2 (FEAT_NV2) for Hyper-V and WSL2; implies the trap-all soft GIC. */
+        if (hv_soc_caps_get()->supports_nv2)
+            flags |= HV_WINDOWS_NESTED_EL2;
+#endif
 #ifndef WINDOWS_CPPC
         /* Manual DVFS (Mu's AURA8142, aura,windows-cpufreq-v1 below) unless CPPC owns it. */
         if (hv_soc_caps_get()->supports_cpufreq_hvc)
@@ -1855,21 +1878,8 @@ int hv_boot_windows_mu_standalone(void *mu_image, size_t mu_size)
     hv_logstrip_start();
 #endif
     int ret = hv_start(mu_base, regs);
-    if (ret == 2) {
-#ifdef ESP_STAGE2
-        hv_logstrip_clean_exit();
-#endif
-        printf("\nHV: STANDALONE SYSTEM_RESET (ret=%d)\n", ret);
-        hv_windows_standalone_prepare_restart();
-        flush_and_reboot();
-        return ret;
-    }
-    if (ret == 1) {
-        printf("\nHV: STANDALONE SYSTEM_OFF (ret=%d)\n", ret);
-        hv_windows_standalone_power_off();
-        flush_and_reboot();
-        return ret;
-    }
+    if (ret == 1 || ret == 2)
+        hv_windows_standalone_end(ret);
     hv_fb_shadow_ctl(HV_FB_SHADOW_CTL_PAUSE);
     fb_set_active(true);
     printf("\nHV: STANDALONE EXIT ret=%d win_active=%d win_ready=%d uart_bytes=%u\n",
@@ -2411,6 +2421,14 @@ void hv_windows_abort_guest(void)
  * the physical host remains in the proxy for an explicit subsequent boot. */
 void hv_windows_system_exit(bool reset)
 {
+    /*
+     * Standalone boot under virtual EL2: draining the guest CPUs first can hang (Hyper-V parks
+     * its cores where they never enter EL2 again), and nobody is waiting in a proxy. Windows has
+     * stopped by now; restart or power off from here, as SYSTEM_OFF/RESET at the end of a
+     * session would.
+     */
+    if (standalone_mu_active && hv_windows_nested_el2_enabled())
+        hv_windows_standalone_end(reset ? 2 : 1);
     hv_windows_request_exit(reset ? 2 : 1);
     __atomic_and_fetch(&hv_cpus_in_guest, ~BIT(smp_id()), __ATOMIC_ACQUIRE);
 #ifdef ESP_STAGE2

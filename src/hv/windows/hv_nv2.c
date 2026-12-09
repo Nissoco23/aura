@@ -11,6 +11,7 @@
 #include "hv_gic_cpuif.h"
 #include "hv_isp_j804.h"
 #include "hv_platform.h"
+#include "hv_psci.h"
 #include "hv_sep_j804.h"
 #include "hv_shadow_s2.h"
 #include "hv_vgic.h"
@@ -276,6 +277,11 @@ static u8 *hv_nv2_pages[MAX_CPUS];
 static int hv_nv2_ich_lrs = 8;
 static bool hv_nv2_capable;
 static bool hv_nv2_disarmed;
+/*
+ * Standalone (winmu=) boot: L1's VTTBR_EL2 of the first L2 that reached an L0-emulated page.
+ * Only the root partition has device pages in its stage 2, so that L2 is Windows itself.
+ */
+static u64 hv_nv2_root_vttbr;
 extern u64 hv_cpus_in_guest;
 
 static inline struct hv_nv2_cpu *hv_nv2_this(void)
@@ -1424,6 +1430,11 @@ enum hv_nv2_child_res hv_nv2_handle_child_sync(struct exc_info *ctx, u64 *l1_ipa
             }
             if (res == HV_S2_EMULATE_L0) {
                 c->n_s2_emul++;
+                if (hv_standalone_mu_active() && VN(c, V_VTTBR)) {
+                    u64 none = 0;
+                    __atomic_compare_exchange_n(&hv_nv2_root_vttbr, &none, VN(c, V_VTTBR), false,
+                                                __ATOMIC_RELAXED, __ATOMIC_RELAXED);
+                }
                 if (l1_ipa_out)
                     *l1_ipa_out = l1_ipa;
                 return HV_NV2_EMULATE_L0;
@@ -1471,6 +1482,19 @@ enum hv_nv2_child_res hv_nv2_handle_child_sync(struct exc_info *ctx, u64 *l1_ipa
         }
 
         case ESR_EC_SMC:
+            /*
+             * Standalone boot: Windows ends with PSCI SYSTEM_RESET/OFF from the root partition's
+             * UEFI runtime services, and Hyper-V does not pass them on. Take them (and the
+             * FEATURES query for them) here, from the root partition at EL1 only: another
+             * partition must not restart the machine.
+             */
+            if (hv_standalone_mu_active() &&
+                (ctx->regs[0] == PSCI_SYSTEM_POWEROFF_FUNCTION_ID ||
+                 ctx->regs[0] == PSCI_SYSTEM_RESET_FUNCTION_ID ||
+                 ctx->regs[0] == PSCI_FEATURES_FUNCTION_ID) &&
+                ((ctx->spsr >> 2) & 3) == 1 && VN(c, V_VTTBR) != 0 &&
+                VN(c, V_VTTBR) == __atomic_load_n(&hv_nv2_root_vttbr, __ATOMIC_RELAXED))
+                return HV_NV2_NOT_HANDLED;
             if (vhcr & HCR_TSC) {
                 hv_nv2_child_exit(c, ctx, 0, esr, false, 0);
                 return HV_NV2_RESUME_NOADV;

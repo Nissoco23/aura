@@ -145,6 +145,10 @@ endif
 ifeq ($(WINDOWS_TOUCHID),1)
 CFG += WINDOWS_TOUCHID
 endif
+# Windows (T8142) winmu= boot: give Windows a virtual EL2 (FEAT_NV2) so Hyper-V and WSL2 run.
+ifeq ($(WINDOWS_NESTED_EL2),1)
+CFG += WINDOWS_NESTED_EL2
+endif
 # Select an ESP-loaded image and omit the embedded Stage 1 configuration.
 # Transport and handoff special cases remain scoped to their supported chips;
 # the option does not imply hardware qualification on every platform.
