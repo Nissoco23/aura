@@ -19,6 +19,7 @@ int cpufreq_set_cluster_pstate(unsigned int cluster, unsigned int pstate);
 /* J813 Windows image only (AURA_WINDOWS): E boot state before guest entry. */
 u32 cpufreq_t8142_ecpu_khz(u32 state);
 int cpufreq_t8142_raise_ecpu(u32 state);
+int cpufreq_t8142_raise_pcpu(u32 state);
 
 /* J516c (T6031) Windows image only (AURA_WINDOWS): init clusters + raise PCPU0/1 before guest entry. */
 int cpufreq_t6031_windows_boot(void);

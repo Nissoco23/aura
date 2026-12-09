@@ -870,6 +870,40 @@ int cpufreq_t8142_raise_ecpu(u32 state)
 }
 
 /*
+ * Raise the P cluster from its J813 handoff state (10, 3516 MHz) to `state` (at most 20, 4464 MHz)
+ * one state at a time. The M5's firmware (CLPC/PMP) keeps its own power and thermal limits; this
+ * only lifts the command the cores start from. Nothing is written unless P still holds its exact
+ * handoff command; E is only read. A failure is final for this resident.
+ */
+int cpufreq_t8142_raise_pcpu(u32 state)
+{
+    const struct cluster_t *ecpu = &t8142_clusters[0], *pcpu = &t8142_clusters[1];
+
+    if (chip_id != T8142 || state <= pcpu->default_pstate || state > 20)
+        return -1;
+    u64 p_before = read64(pcpu->base + CLUSTER_PSTATE);
+    u64 e_before = read64(ecpu->base + CLUSTER_PSTATE);
+    if (p_before != T8142_PCPU_HANDOFF) {
+        printf("cpufreq: P command 0x%lx is not the J813 handoff; nothing written\n", p_before);
+        return -1;
+    }
+    for (u32 pstate = pcpu->default_pstate + 1; pstate <= state; pstate++) {
+        if (set_pstate(pcpu, pstate))
+            return -1;
+    }
+    u64 p_after = read64(pcpu->base + CLUSTER_PSTATE);
+    u64 e_after = read64(ecpu->base + CLUSTER_PSTATE);
+    if (pstate_reg_to_pstate(p_after) != state || (p_after & CLUSTER_PSTATE_BUSY) ||
+        ((p_after ^ p_before) & ~(CLUSTER_PSTATE_DESIRED1 | CLUSTER_PSTATE_SET)) ||
+        e_after != e_before) {
+        printf("cpufreq: E/P commands 0x%lx/0x%lx after raising P to state %u\n", e_after, p_after,
+               state);
+        return -1;
+    }
+    return 0;
+}
+
+/*
  * J516c (T6031 / Mac15,9) Windows boot frequency setup: iBoot hands off all three
  * clusters (ECPU0, PCPU0, PCPU1) at P1 (~1.02 / 1.09 GHz). Initialize cluster
  * features (including hardware ppt-thrtl / llc-thrtl / amx-thrtl) via cpufreq_init()

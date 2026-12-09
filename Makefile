@@ -135,6 +135,17 @@ CFG += CHAINLOADING
 CARGO_FLAGS += --features chainload
 endif
 
+# Windows (T8142): E and P cluster command states set at guest entry. E is 3..9 (ADT table,
+# firmware handoff 2); P is 11..20 (handoff 10) and is raised only together with E.
+ifneq ($(WINDOWS_ECPU_STATE),)
+CFLAGS += -DWINDOWS_ECPU_STATE=$(WINDOWS_ECPU_STATE)u
+endif
+ifneq ($(WINDOWS_PCPU_STATE),)
+ifeq ($(WINDOWS_ECPU_STATE),)
+$(error WINDOWS_PCPU_STATE needs WINDOWS_ECPU_STATE: P is raised after E)
+endif
+CFLAGS += -DWINDOWS_PCPU_STATE=$(WINDOWS_PCPU_STATE)u
+endif
 # Select an ESP-loaded image and omit the embedded Stage 1 configuration.
 # Transport and handoff special cases remain scoped to their supported chips;
 # the option does not imply hardware qualification on every platform.
