@@ -1726,7 +1726,7 @@ bool rtkit_sleep(rtkit_dev_t *rtk)
     return true;
 }
 
-#ifdef SPTM_VIRT
+#if defined(SPTM_VIRT) || (defined(AURA_WINDOWS) && defined(ESP_STAGE2))
 /*
  * Start a stopped IOP and wait for its HELLO without answering it: unprompted first, as after a
  * power-on, then after the INIT that a quiesced IOP waits for. The caller stops it again.
@@ -1758,7 +1758,7 @@ int rtkit_probe_hello(asc_dev_t *asc)
     }
     return 0;
 }
-#endif /* SPTM_VIRT */
+#endif /* SPTM_VIRT || (AURA_WINDOWS && ESP_STAGE2) */
 
 static void rtkit_drain(rtkit_dev_t *rtk)
 {

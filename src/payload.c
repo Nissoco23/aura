@@ -581,7 +581,22 @@ int payload_run(void)
             return -1;
         }
         secboot_measure("esp-winmu", mu_img, mu_size, SECBOOT_UNSIGNED);
-        if (!nvme_shutdown()) {
+        /*
+         * Mu's ANS DXE, then Windows' AppleNvme, start ANS themselves and power nothing on.
+         * On T8142 nvme_shutdown() gates ANS's storage power off, so hand ANS on as for an XNU
+         * that starts it itself: controller shut down, firmware asleep, CPU stopped, ANS reset
+         * with its power and iBoot's SART entries kept, after a HELLO probe from cold.
+         */
+        bool ans_handed_on;
+        if (chip_id == T8142) {
+            nvme_request_normal_shutdown();
+            nvme_quiesce_for_next = true;
+            ans_handed_on = nvme_cold_handoff(false, false) == 0;
+        } else {
+            ans_handed_on = nvme_shutdown();
+        }
+        if (!ans_handed_on) {
+            printf("Payload: winmu: ANS could not be handed on to Mu\n");
             rust_free_image(mu_img, mu_size);
             return -1;
         }

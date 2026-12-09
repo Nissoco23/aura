@@ -1804,7 +1804,8 @@ bool nvme_write(u32 nsid, u64 lba, const void *buffer)
     return nvme_exec_io_write(&cmd, "write");
 }
 
-#ifdef SPTM_VIRT
+/* The cold handoff: for XNU under SPTM-virt, and for the Windows ESP Stage 2's Mu (payload.c). */
+#if defined(SPTM_VIRT) || (defined(AURA_WINDOWS) && defined(ESP_STAGE2))
 /*
  * What an aura stage gave ANS: its RTKit buffers, in the OS's DRAM (cur_boot_args), outside the
  * firmware's own segments. iBoot's entries (MMIO pages, its carve-outs) stay for XNU.
@@ -2009,7 +2010,7 @@ out_sart:
     asc_free(asc);
     return ret;
 }
-#endif /* SPTM_VIRT */
+#endif /* SPTM_VIRT || (AURA_WINDOWS && ESP_STAGE2) */
 
 /* ---- D5: the Windows carrier's AHCI-on-NVMe backend (nvme.h) ---------------------------- */
 
