@@ -28,6 +28,7 @@
 #include "hv_scanout.h"
 #include "hv_sep_j804.h"
 #include "windows_gpu_fw.h"
+#include "windows_n1.h"
 #include "malloc.h"
 #include "mcc.h"
 #include "memory.h"
@@ -1662,6 +1663,19 @@ int hv_boot_windows_mu_standalone(void *mu_image, size_t mu_size)
     }
 
     /*
+     * J813/J815 N1 Wi-Fi/Bluetooth: train the link and take the controller (windows_n1.c), as
+     * the tethered launcher does after hv_init(). Mu publishes AURA8130 only for this record
+     * (and only when built with NTASI_ENABLE_N1_BUS). Not fatal: Windows boots without N1.
+     */
+    u8 n1_desc[HV_WINDOWS_N1_DESCRIPTOR_SIZE];
+    bool n1_ok = false;
+    if (chip_id == T8142) {
+        int n1_rc = hv_windows_n1_acquire(n1_desc, sizeof(n1_desc));
+        n1_ok = n1_rc == 0;
+        printf("HV: standalone N1 handoff %s (rc=%d)\n", n1_ok ? "acquired" : "skipped", n1_rc);
+    }
+
+    /*
      * Isolate Aura's own code/data/heap (including hv_fb_shadow, secondary EL2
      * stacks, and Stage-2 page tables) strictly below the guest RAM window,
      * mirroring proxyclient/aura/hv/__init__.py.
@@ -1707,6 +1721,9 @@ int hv_boot_windows_mu_standalone(void *mu_image, size_t mu_size)
             printf("HV: standalone failed to insert /chosen/%s\n", HV_WINDOWS_GPU_FW_PROPERTY);
         }
     }
+    if (n1_ok && !hv_windows_adt_set_or_insert(guest_adt, &guest_adt_size, adt_cap, "/chosen",
+                                               "aura,windows-n1-v1", n1_desc, sizeof(n1_desc)))
+        printf("HV: standalone failed to insert /chosen/aura,windows-n1-v1; no N1\n");
     if (hv_soc_caps_get()->supports_mtp_handoff) {
         /* Mu publishes MTP0 (and reserves the staging pages) only for exactly u32 0. */
         u32 mtp_disabled = (flags & HV_WINDOWS_MTP) ? 0 : 1;
