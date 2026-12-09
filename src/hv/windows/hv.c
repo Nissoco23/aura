@@ -1598,7 +1598,11 @@ int hv_boot_windows_mu_standalone(void *mu_image, size_t mu_size)
         }
     }
 
-    u64 flags = HV_WINDOWS_TSO;
+    /*
+     * T8142 runs without hardware TSO, as the J813 launcher profiles (firstboot-j813*.json:
+     * no "tso") that boot Windows on this board; other chips keep the standalone default.
+     */
+    u64 flags = chip_id == T8142 ? 0 : HV_WINDOWS_TSO;
     if ((cur_boot_args.video.depth & 0xff) == 30)
         flags |= HV_WINDOWS_FB_SHADOW;
     /*
@@ -1692,11 +1696,21 @@ int hv_boot_windows_mu_standalone(void *mu_image, size_t mu_size)
      */
     u8 n1_desc[HV_WINDOWS_N1_DESCRIPTOR_SIZE];
     bool n1_ok = false;
+#ifdef WINDOWS_N1_OFF
+    /*
+     * Makefile WINDOWS_N1_OFF=1: no N1 for this boot, as a launcher profile with "n1": "disabled".
+     * Nothing of N1's is touched, no /chosen/aura,windows-n1-v1 is written, and Mu publishes no
+     * AURA8130.
+     */
+    if (chip_id == T8142)
+        printf("HV: standalone N1 handoff off (WINDOWS_N1_OFF build)\n");
+#else
     if (chip_id == T8142) {
         int n1_rc = hv_windows_n1_acquire(n1_desc, sizeof(n1_desc));
         n1_ok = n1_rc == 0;
         printf("HV: standalone N1 handoff %s (rc=%d)\n", n1_ok ? "acquired" : "skipped", n1_rc);
     }
+#endif
 #ifdef WINDOWS_AUDIO
     /* J813 AOP audio (hv_audio_j813.c): DMA arena, dart-aop streams and handoff for AppleAopAudio. */
     if (hv_audio_j813_prepare() < 0)

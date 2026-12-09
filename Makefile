@@ -145,6 +145,12 @@ endif
 ifeq ($(WINDOWS_TOUCHID),1)
 CFG += WINDOWS_TOUCHID
 endif
+# Windows (T8142) winmu= boot: leave N1 Wi-Fi/Bluetooth alone (no whole-N1 acquisition, no
+# /chosen/aura,windows-n1-v1), as a launcher profile with "n1": "disabled". Without it the
+# standalone boot tries the experimental acquisition (launcher "j813-acquire-v1").
+ifeq ($(WINDOWS_N1_OFF),1)
+CFG += WINDOWS_N1_OFF
+endif
 # Windows (T8142) winmu= boot: give Windows a virtual EL2 (FEAT_NV2) so Hyper-V and WSL2 run.
 ifeq ($(WINDOWS_NESTED_EL2),1)
 CFG += WINDOWS_NESTED_EL2
