@@ -643,6 +643,50 @@ def usb_spelling(ports):
     return "+".join(f"drd{p}" for p in ports) if ports else "disabled"
 
 
+def _adt_value(node, name):
+    value = node._properties.get(name) if hasattr(node, "_properties") else None
+    if isinstance(value, bytes):
+        value = value.rstrip(b"\0").decode("ascii", "replace")
+    return value
+
+
+def usb_c_ports(adt):
+    """The ADT's Type-C data ports, one dict per /arm-io/usb-drdN: the controller name, its
+    port-number, the xHCI window (reg[0]) and line (interrupts[0]), and where the port is on the
+    case: port-location of the port controller (an hpmN with the same port-number, on any bus
+    below /arm-io), None when the ADT has none.  J813: usb-drd0 is left-front, usb-drd1
+    left-rear.  Read-only."""
+    def nodes(node, depth):
+        for child in node:
+            yield child
+            if depth:
+                yield from nodes(child, depth - 1)
+
+    if "/arm-io" not in adt:
+        return []
+    locations = {}
+    for node in nodes(adt["/arm-io"], 2):
+        if re.fullmatch(r"hpm\d+", node.name) and _adt_value(node, "port-type") == 2:
+            number = _adt_value(node, "port-number")
+            location = _adt_value(node, "port-location")
+            if isinstance(number, int) and isinstance(location, str):
+                locations.setdefault(number, location)
+    ports = []
+    for node in adt["/arm-io"]:
+        match = re.fullmatch(r"usb-drd(\d+)", node.name)
+        if not match:
+            continue
+        number = _adt_value(node, "port-number")
+        regs = getattr(node, "reg", None) or []
+        irqs = _adt_value(node, "interrupts") or []
+        ports.append({"controller": node.name, "index": int(match.group(1)),
+                      "port_number": number if isinstance(number, int) else None,
+                      "location": locations.get(number),
+                      "xhci": hex(regs[0].addr) if regs else None,
+                      "aic_line": int(irqs[0]) if len(irqs) else None})
+    return sorted(ports, key=lambda port: port["index"])
+
+
 def fd_usb_markers(fd):
     """{port: (xHCI base, GSIV)} for every D4 marker in the FD (16 bytes each: magic, u32
     base >> 12, u32 GSIV); empty for an FD without USB."""

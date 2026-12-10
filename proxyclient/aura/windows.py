@@ -1227,6 +1227,7 @@ class HardwareSession:
         record = {"guest_base": hex(self.hv.guest_base), "entry": hex(self.hv.entry),
                   "bootargs": hex(self.hv.guest_base + self.hv.bootargs_off),
                   "usb": plan.usb, "usb_removed": self.hv.windows_usb_removed,
+                  "usb_guest_ports": self.hv.windows_usb_guest_ports,
                   "n1": self.hv.windows_n1_handoff, "memory_preflight": self.hv.windows_memory_guard,
                   "mtp": {"profile": plan.mtp, "prepared": self.hv.windows_mtp_ready},
                   "cpufreq": cpufreq}
