@@ -435,6 +435,125 @@ pub unsafe extern "C" fn rust_take_boot_trial(
     0
 }
 
+/// First line of a log file rust_esp_overwrite_log() may overwrite: the file must already hold it,
+/// so blocks are written only into a file that reads back as one of these logs.
+const ESP_LOG_MAGIC: &[u8] = b"AURA-WINMU-LOG v1\n";
+
+/// winmu ESP Stage 2: overwrite the existing file `name` at the root of the ESP `raw_uuid` with
+/// the `len` bytes at `data` (which start with ESP_LOG_MAGIC), padded with newlines to the file's
+/// length. Only the file's own data blocks are written, in place: no FAT, directory entry or
+/// size changes, nothing created. The file must be a whole number of blocks, at most 4 MiB, and
+/// must already start with ESP_LOG_MAGIC; every block is read before it is written, and the
+/// first is read back after the flush. 0 on success.
+#[no_mangle]
+pub unsafe extern "C" fn rust_esp_overwrite_log(
+    raw_uuid: *const c_char,
+    raw_name: *const c_char,
+    data: *const u8,
+    len: c_size_t,
+) -> c_int {
+    use trial::Blocks;
+    const BS: usize = nvme::SECTOR_SIZE;
+    if raw_uuid.is_null() || raw_name.is_null() || data.is_null() {
+        return -1;
+    }
+    let src = unsafe { core::slice::from_raw_parts(data, len) };
+    if !src.starts_with(ESP_LOG_MAGIC) {
+        return -1;
+    }
+    let Some(uuid) = (unsafe { CStr::from_ptr(raw_uuid).to_str() })
+        .ok()
+        .and_then(|s| Uuid::parse_str(s).ok())
+    else {
+        return -1;
+    };
+    let Ok(name) = (unsafe { CStr::from_ptr(raw_name).to_str() }) else {
+        return -1;
+    };
+    let (fs, offset, sectors) = match open_esp(uuid) {
+        Ok(esp) => esp,
+        Err(err) => {
+            println!("esp-log: {:?}", err);
+            return -1;
+        }
+    };
+    let root = fs.root_dir();
+    let Some(entry) = root.iter().filter_map(|r| r.ok()).find(|e| e.is_file() && e.eq_name(name))
+    else {
+        println!("esp-log: no {} on the ESP; nothing written", name);
+        return -1;
+    };
+    let size = entry.len() as usize;
+    if size == 0 || size % BS != 0 || size > 4 * 1024 * 1024 {
+        println!("esp-log: {} is {} bytes, not 1 to 1024 whole blocks; nothing written", name, size);
+        return -1;
+    }
+    let mut file = entry.to_file();
+    let mut blocks: Vec<u64> = Vec::new();
+    for ext in file.extents() {
+        let Ok(ext) = ext else {
+            return -1;
+        };
+        if ext.offset % BS as u64 != 0 || ext.size as usize % BS != 0 {
+            println!("esp-log: {} is not block aligned; nothing written", name);
+            return -1;
+        }
+        let first = ext.offset / BS as u64;
+        let n = ext.size as u64 / BS as u64;
+        match first.checked_add(n) {
+            Some(end) if end <= sectors => {}
+            _ => return -1,
+        }
+        for i in 0..n {
+            blocks.push(offset + first + i);
+        }
+    }
+    if blocks.len() != size / BS {
+        return -1;
+    }
+    let mut dev = trial::Nvme(1);
+    let mut block = nvme::alloc_sector_buf();
+    let mut check = nvme::alloc_sector_buf();
+    if !dev.read(blocks[0], &mut check) || !check.0.starts_with(ESP_LOG_MAGIC) {
+        println!("esp-log: {} does not start with the log header; nothing written", name);
+        return -1;
+    }
+    // The newest bytes if the log is longer than the file: keep its header line, then the tail.
+    let body = &src[ESP_LOG_MAGIC.len()..];
+    let room = size - ESP_LOG_MAGIC.len();
+    let body = if body.len() > room { &body[body.len() - room..] } else { body };
+    let byte_at = |i: usize| -> u8 {
+        if i < ESP_LOG_MAGIC.len() {
+            ESP_LOG_MAGIC[i]
+        } else {
+            body.get(i - ESP_LOG_MAGIC.len()).copied().unwrap_or(b'\n')
+        }
+    };
+    let mut first_written = [0u8; BS];
+    for (n, &lba) in blocks.iter().enumerate() {
+        if !dev.read(lba, &mut check) {
+            println!("esp-log: read of block {} failed; stopping", n);
+            return -1;
+        }
+        for (j, b) in block.0.iter_mut().enumerate() {
+            *b = byte_at(n * BS + j);
+        }
+        if n == 0 {
+            first_written.copy_from_slice(&block.0);
+        }
+        if !dev.write(lba, &block) {
+            println!("esp-log: write of block {} failed; stopping", n);
+            return -1;
+        }
+    }
+    if !dev.flush() || !dev.read(blocks[0], &mut check) || check.0 != first_written {
+        println!("esp-log: {} did not read back", name);
+        return -1;
+    }
+    println!("esp-log: {} bytes written to {} ({} blocks)", src.len().min(size), name, blocks.len());
+    0
+}
+
 #[no_mangle]
 pub unsafe extern "C" fn rust_free_image(image: *mut c_void, size: c_size_t) {
     if !image.is_null() {

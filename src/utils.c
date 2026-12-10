@@ -13,6 +13,7 @@
 #include "vsprintf.h"
 #if defined(AURA_WINDOWS) && defined(ESP_STAGE2)
 #include "hv/windows/hv_logstrip.h"
+#include "hv/windows/winmu_log.h"
 #endif
 #include "xnuboot.h"
 #ifdef AURA_WINDOWS
@@ -274,6 +275,8 @@ void flush_and_reboot(void)
         goto park;
     }
 #if defined(ESP_STAGE2)
+    /* A winmu= boot that never ran its guest: its log to the ESP, before the hold below. */
+    winmu_log_save("reset");
     printf("reset: NVMe closed; resetting\n");
     /* Hold fatal reasons on the panel only after USB, GPU, and NVMe DMA are stopped. */
     hv_fb_logstrip_fatal(60);

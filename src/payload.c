@@ -18,6 +18,10 @@
 #ifdef WINDOWS_TOUCHID
 #include "hv/windows/hv_sep_j804.h"
 #endif
+#include "hv/windows/winmu_log.h"
+#include "fb.h"
+#include "iodev.h"
+#include "string.h"
 #endif
 #include "kboot.h"
 #include "mitigations.h"
@@ -75,6 +79,21 @@ static char *boot_spec = NULL;
 #if defined(AURA_WINDOWS) && defined(ESP_STAGE2)
 /* winmu=<partition-uuid>;<path> (same spec format as rust_load_image()) */
 static char *winmu_spec = NULL;
+
+/*
+ * A winmu= boot that stops before the guest runs: say why on the panel, write the log to the
+ * ESP (aura-winmu-last.log), and hold the panel 20 s so it can be read, before the usual
+ * failure handling (a trial's reboot, or the proxy with the boot watchdog).
+ */
+static void winmu_fail(const char *why)
+{
+    fb_set_active(true);
+    printf("\nPayload: winmu stopped: %s\n", why);
+    winmu_log_save(why);
+    printf("Payload: winmu: holding this screen 20 s\n");
+    iodev_console_flush();
+    mdelay(20000);
+}
 extern int rust_load_image(const char *spec, void **image, size_t *size, bool *proxy_request,
                            char *trial, size_t trial_capacity);
 extern void rust_free_image(void *image, size_t size);
@@ -568,13 +587,24 @@ int payload_run(void)
         size_t mu_size = 0;
         next_stage.entry = NULL;
         printf("Payload: winmu=%s\n", winmu_spec);
+        {
+            char uuid[37];
+            const char *semi = strchr(winmu_spec, ';');
+            if (semi && semi - winmu_spec == 36) {
+                memcpy(uuid, winmu_spec, 36);
+                uuid[36] = 0;
+                winmu_log_arm(uuid);
+            }
+        }
         if (!nvme_init()) {
             printf("Payload: winmu NVMe init failed\n");
+            winmu_fail("NVMe init failed");
             return -1;
         }
         if (rust_load_image(winmu_spec, &mu_img, &mu_size, NULL, NULL, 0) || !mu_img || !mu_size) {
             printf("Payload: winmu could not read %s\n", winmu_spec);
             nvme_shutdown();
+            winmu_fail("Mu could not be read");
             return -1;
         }
         /* ESP files carry no signature: enforce the same verified-handoff policy as boot=. */
@@ -606,10 +636,12 @@ int payload_run(void)
         if (!ans_handed_on) {
             printf("Payload: winmu: ANS could not be handed on to Mu\n");
             rust_free_image(mu_img, mu_size);
+            winmu_fail("ANS could not be handed on to Mu");
             return -1;
         }
         hv_boot_windows_mu_standalone(mu_img, mu_size);
         rust_free_image(mu_img, mu_size);
+        winmu_fail("the hypervisor refused to start the guest (see the HV: lines above)");
         return -1;
     }
 #endif

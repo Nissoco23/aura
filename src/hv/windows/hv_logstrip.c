@@ -13,6 +13,7 @@
  *  - covering the Windows desktop for good: drawn only for HV_LOGSTRIP_SECONDS.
  */
 #include "hv_logstrip.h"
+#include "winmu_log.h"
 #include "hv.h"
 
 #include "../../adt.h"
@@ -85,6 +86,7 @@ void hv_logstrip_host_write(const void *buf, size_t length)
 
 void hv_logstrip_guest_putc(u8 c)
 {
+    winmu_log_guest_putc(c);
     spin_lock(&ls_lock);
     ls_guest_bytes++;
     ls_putc_locked(&ls_guest, c);

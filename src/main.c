@@ -258,6 +258,20 @@ void run_actions(void)
 #endif
 #endif
 
+#if defined(AURA_WINDOWS) && defined(ESP_STAGE2) && !defined(BRINGUP)
+    /*
+     * The Windows ESP Stage 2 runs without a host: bring USB up now as its console, so a passive
+     * reader on either Type-C port records this stage (the left-front one, USB0, also through the
+     * guest: hv_boot_windows_mu_standalone()). A proxy window that ran brought it up already.
+     */
+    if (!usb_up && !aura_debug_enabled() && !stage1_window_done) {
+        usb_init();
+        usb_iodev_init();
+        usb_up = true;
+        printf("Stage 2: USB console up\n");
+    }
+#endif
+
     printf("Checking for payloads...\n");
 
     bool payload_valid = payload_run() == 0;
