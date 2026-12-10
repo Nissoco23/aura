@@ -1068,6 +1068,78 @@ bool usb_iodev_shutdown_except(iodev_id_t keep)
 }
 
 /*
+ * TI STATUS (0x1a) fields of the port controller; the Ace3 SPMI transport shares the layout
+ * (tps6598x.h).  Bit 5: we are the power source, bit 6: we are the data host (DFP).
+ */
+#define HPM_STATUS_CONN_STATE(s) (((s) >> 1) & 0x7)
+#define HPM_STATUS_PORT_SOURCE   BIT(5)
+#define HPM_STATUS_DATA_HOST     BIT(6)
+
+struct usb_hpm_guest_host {
+    iodev_id_t keep;
+};
+
+static bool usb_hpm_guest_host_match(char *hpm_path, void *data)
+{
+    const struct usb_hpm_guest_host *ctx = data;
+    int idx = hpm_idx(hpm_path);
+
+    if (idx < FIRST_USB_IODEV || idx >= USB_IODEV_COUNT)
+        return false;
+    if ((iodev_id_t)(IODEV_USB0 + idx) == ctx->keep)
+        return false;
+
+    /* Only a port whose controller was just released: MagSafe's hpm has no usb-drd. */
+    char drd_path[sizeof(FMT_DRD_PATH)];
+    usb_adt_node_path(drd_path, sizeof(drd_path), FMT_DRD_PATH, "/arm-io/usb-drd", idx);
+    int drd = adt_path_offset(adt, drd_path);
+    int hpm = adt_path_offset(adt, hpm_path);
+    u32 drd_port, hpm_port;
+    if (drd < 0 || hpm < 0 || ADT_GETPROP(adt, drd, "port-number", &drd_port) < 0 ||
+        ADT_GETPROP(adt, hpm, "port-number", &hpm_port) < 0)
+        return false;
+    if (drd_port != hpm_port) {
+        printf("USB%d: %s is port %u, %s port %u; leaving it alone\n", idx, hpm_path, hpm_port,
+               drd_path, drd_port);
+        return false;
+    }
+    return true;
+}
+
+/*
+ * The connector side of a host port is the port controller's, not the PHY's: it sources VBUS
+ * and takes the DFP role for a sink it sees on CC by itself, but only in system power state S0.
+ * usb_init() puts every port there; an earlier stage may not have run it, so do it again for
+ * each released port (a no-op in S0) and log what the controller reports, so a boot with a
+ * device in the guest's port shows whether VBUS and the host role are up before Mu runs.
+ */
+static int usb_hpm_guest_host_one(char *hpm_path, tps6598x_dev_t *tps, void *data)
+{
+    (void)data;
+    int idx = hpm_idx(hpm_path);
+    int hpm = adt_path_offset(adt, hpm_path);
+    const char *where = hpm >= 0 ? adt_getprop(adt, hpm, "port-location", NULL) : NULL;
+    u32 status = 0, data_status = 0;
+
+    int powered = tps6598x_powerup(tps);
+    if (tps6598x_read_status(tps, &status, &data_status) < 0) {
+        printf("USB%d: %s (%s): S0 %s, status unreadable\n", idx, hpm_path,
+               where ? where : "?", powered < 0 ? "FAILED" : "ok");
+        return HPM_ACTION_CONTINUE;
+    }
+    printf("USB%d: %s (%s) for the guest host: S0 %s, STATUS=0x%08x DATA=0x%08x: %s%s, "
+           "conn %u, %s, %s, %s\n",
+           idx, hpm_path, where ? where : "?", powered < 0 ? "FAILED" : "ok", status,
+           data_status, (status & TPS6598X_STATUS_PLUG_PRESENT) ? "plug" : "no plug",
+           (status & TPS6598X_STATUS_PLUG_UPSIDE_DOWN) ? " (flipped)" : "",
+           HPM_STATUS_CONN_STATE(status),
+           (status & HPM_STATUS_PORT_SOURCE) ? "source (VBUS out)" : "sink",
+           (status & HPM_STATUS_DATA_HOST) ? "DFP/host" : "UFP/device",
+           (data_status & TPS6598X_DATA_CONNECTION) ? "USB data" : "no USB data");
+    return HPM_ACTION_CONTINUE;
+}
+
+/*
  * Release every non-proxy USB-C port on T8142 for Mu/Windows host ownership:
  * 1. Shut down Aura's device-mode DWC3 gadget and unregister its iodev so
  *    usb_hpm_restore_irqs(0) restores its Ace3 HPM interrupts while keeping
@@ -1159,6 +1231,11 @@ void usb_release_non_proxy_for_guest(iodev_id_t keep)
         printf("USB%u: releasing controller for guest (AON_GEN=0x%x MUX=0x%x NSO=0x%x SIG=0x%x)\n",
                idx, read32(pipe + PIPEHANDLER_AON_GEN), read32(pipe + PIPEHANDLER_MUX_CTRL),
                read32(pipe + PIPEHANDLER_NONSELECTED_OVERRIDE), read32(usb2 + USB2PHY_SIG));
+    }
+
+    if (chip_id == T8142) {
+        struct usb_hpm_guest_host ctx = {.keep = keep};
+        tps6598x_foreach_hpm(usb_hpm_guest_host_match, usb_hpm_guest_host_one, &ctx);
     }
 }
 
