@@ -26,5 +26,6 @@ int cpufreq_t8142_raise_pcpu(u32 state);
 
 /* J516c (T6031) Windows image only (AURA_WINDOWS): init clusters + raise PCPU0/1 before guest entry. */
 int cpufreq_t6031_windows_boot(void);
+int cpufreq_t6000_windows_boot(void);
 
 #endif
