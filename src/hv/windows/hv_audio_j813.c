@@ -26,6 +26,7 @@
 #include "hv_audio_j804.h"
 #include "malloc.h"
 #include "memory.h"
+#include "pmgr.h"
 #include "soc.h"
 #include "string.h"
 #include "utils.h"
@@ -159,6 +160,14 @@ static u32 audio_j813_map_dart(u64 arena_pa, u64 dram_lo, u64 dram_hi,
     dc_cvac_range(l1, T8110_PAGE);
     sysop("dsb sy");
 
+    /*
+     * A register read of a power-gated dart-aop is an SError, and EL2 runs with SError masked: the
+     * guard above does not see it, and it is taken at the guest's first instruction instead.
+     */
+    if (pmgr_adt_is_powered("/arm-io/dart-aop") == 0) {
+        printf("HV: J813 Audio: dart-aop is power-gated; audio disabled\n");
+        return 0;
+    }
     if (!safe_read32(J813_DART_AOP_BASE + T8110_PROTECT, &protect)) {
         printf("HV: J813 Audio: dart-aop register read faulted\n");
         return 0;

@@ -25,6 +25,7 @@
 #include "hv_cppc.h"
 #include "hv_cppc_t8142.h"
 #include "hv_logstrip.h"
+#include "winmu_log.h"
 #include "hv_platform.h"
 #include "hv_power.h"
 #include "hv_scanout.h"
@@ -333,9 +334,16 @@ void hv_safe_reset(const char *why)
                    mrs(SYS_IMP_APL_L2C_ERR_STS), mrs(SYS_IMP_APL_L2C_ERR_ADR),
                    mrs(SYS_IMP_APL_L2C_ERR_INF));
         }
+#ifdef ESP_STAGE2
+        /* No cable may be there: hold the full report long enough to photograph it. */
+        printf("HV: holding this screen 30 s, then resetting...\n");
+        iodev_console_flush();
+        mdelay(30000);
+#else
         printf("HV: pausing 10s before reset...\n");
         iodev_console_flush();
         mdelay(10000);
+#endif
     } else {
         printf("HV: reset requested: %s (NVMe shutdown first, else park)\n", why);
     }
@@ -1421,6 +1429,62 @@ int hv_start(void *entry, u64 regs[4])
 
 static bool standalone_mu_active;
 
+/*
+ * Hide Type-C port idx from Mu in the guest ADT copy as the launcher hides its proxy's port
+ * (proxyclient/aura/hv setup_adt()): remove the port's nodes. On the copy only, through
+ * hv_windows_gadt_remove(): adt_*() would act on Aura's own ADT.
+ */
+static void hv_standalone_hide_usb_port(u8 *gadt, size_t *size, u32 idx)
+{
+    static const char *const fmts[] = {
+        "/arm-io/dart-usb%u",
+        "/arm-io/atc-phy%u",
+        "/arm-io/usb-drd%u",
+        "/arm-io/acio%u",
+        "/arm-io/acio-cpu%u",
+        "/arm-io/dart-acio%u",
+        "/arm-io/apciec%u",
+        "/arm-io/dart-apciec%u",
+        "/arm-io/apciec%u-piodma",
+        "/arm-io/i2c0/hpmBusManager/hpm%u",
+        "/arm-io/i2c0/hpmBusManager1/hpm%u",
+        "/arm-io/i2c3/hpmBusManager0/hpm%u",
+        "/arm-io/nub-spmi-a0/hpm%u",
+        "/arm-io/nub-spmi-a1/hpm%u",
+        "/arm-io/atc%u-dpxbar",
+        "/arm-io/atc%u-dpphy",
+        "/arm-io/atc%u-dpin0",
+        "/arm-io/atc%u-dpin1",
+    };
+    u32 removed = 0;
+
+    for (size_t i = 0; i < ARRAY_SIZE(fmts); i++) {
+        char path[64];
+        snprintf(path, sizeof(path), fmts[i], idx);
+        if (hv_windows_gadt_remove(gadt, size, path))
+            removed++;
+    }
+    char atc[16];
+    snprintf(atc, sizeof(atc), "atc%u", idx);
+    u32 endpoints = hv_windows_gadt_drop_string(gadt, size, "/arm-io", "display-crossbar",
+                                                "dfp-endpoints", atc);
+    printf("HV: standalone USB: port %u hidden from the guest (%u nodes, %u display endpoints)\n",
+           idx, removed, endpoints);
+}
+
+static void hv_standalone_guest_usb_j813(u8 *gadt, size_t *size, size_t cap)
+{
+    u32 one = 1;
+
+    hv_standalone_hide_usb_port(gadt, size, 0);
+    if (uartproxy_iodev > IODEV_USB0 && uartproxy_iodev < IODEV_USB0 + USB_IODEV_COUNT)
+        hv_standalone_hide_usb_port(gadt, size, (u32)(uartproxy_iodev - IODEV_USB0));
+    if (!hv_windows_adt_set_or_insert(gadt, size, cap, "/chosen", "aura,windows-usb-j813-v1",
+                                      &one, sizeof(one)))
+        printf("HV: standalone failed to insert /chosen/aura,windows-usb-j813-v1\n");
+    printf("HV: standalone USB: left-rear port (usb-drd1) to the guest; left-front kept from it\n");
+}
+
 bool hv_standalone_mu_active(void)
 {
     return standalone_mu_active;
@@ -1645,6 +1709,22 @@ static void __attribute__((noreturn)) hv_windows_standalone_end(int status)
         sysop("wfe");
 }
 
+/*
+ * EL2 runs the standalone set-up with SError masked: an SError that a step raised (a register
+ * read of a power-gated block) stays pending and is taken at the guest's first instruction,
+ * where it names no culprit. ISR_EL1.A shows it pending: name the step after which it appeared.
+ */
+static void hv_standalone_serror_check(const char *after)
+{
+    static bool reported;
+    if (!reported && (mrs(ISR_EL1) & BIT(8))) {
+        reported = true;
+        printf("HV: standalone: an SError is pending after %s (raised by Aura's set-up, not the "
+               "guest)\n",
+               after);
+    }
+}
+
 int hv_boot_windows_mu_standalone(void *mu_image, size_t mu_size)
 {
     if (!mu_image || !mu_size) {
@@ -1677,7 +1757,11 @@ int hv_boot_windows_mu_standalone(void *mu_image, size_t mu_size)
         }
     }
 
-    u64 flags = HV_WINDOWS_TSO;
+    /*
+     * T8142 runs without hardware TSO, as the J813 launcher profiles (firstboot-j813*.json:
+     * no "tso") that boot Windows on this board; other chips keep the standalone default.
+     */
+    u64 flags = chip_id == T8142 ? 0 : HV_WINDOWS_TSO;
     if ((cur_boot_args.video.depth & 0xff) == 30)
         flags |= HV_WINDOWS_FB_SHADOW;
     /*
@@ -1723,22 +1807,75 @@ int hv_boot_windows_mu_standalone(void *mu_image, size_t mu_size)
                WINDOWS_ECPU_STATE);
 #endif
 
+#ifdef ESP_STAGE2
+    /*
+     * J813: Stage 2 brought USB up as its console (main.c). Keep the left-front port's gadget
+     * (USB0) through the guest as the launcher keeps its proxy port: hv_init() then releases only
+     * the other ports to the guest, the host tick services USB0, and a passive reader on the
+     * cable keeps the log. Anything sent to it stops the guest (hv_tick_host_io()).
+     */
+    if (chip_id == T8142 && board_id == 0x24 && iodev_get_usage(IODEV_USB0)) {
+        uartproxy_iodev = IODEV_USB0;
+        printf("HV: standalone console stays on USB0 (left-front) through the guest\n");
+    }
+#endif
+    hv_standalone_serror_check("Stage 2's start (USB, NVMe, xART, ANS hand-off)");
     if (hv_init() < 0) {
         printf("HV: standalone hv_init() failed\n");
         standalone_mu_active = false;
         return -1;
     }
+    hv_standalone_serror_check("hv_init() (USB release, AIC, SMP)");
 
     /*
      * Identity-map MMIO below DRAM first: hooks and service pages set up on top of it must come
      * after it (a later hv_map_hw() replaces them), and the Stage-2 tables it allocates then sit
      * below the guest RAM window computed next.
      */
-    if (hv_map_hw(0x4000, 0x4000, cur_boot_args.phys_base - 0x4000) < 0) {
-        printf("HV: failed to map MMIO [0x4000, 0x%lx)\n", cur_boot_args.phys_base);
+    /*
+     * MMIO exactly as the launcher maps it for route B (proxyclient/aura/hv: "Mapping MMIO
+     * range" for each /arm-io ranges entry), not [0x4000, phys_base): that passed the holes
+     * between the ranges through too, and an access there (speculative ones included, through
+     * whatever the guest's stage 1 maps as Normal memory) is an SError from the fabric instead
+     * of a stage-2 fault. Trials 5 and 8 took such an SError in Mu just after entry. Then
+     * RAM-LOW [ram_base, phys_base) as a mapping of its own, as the launcher's HW:RAM-LOW: only
+     * a mapping that starts in RAM-LOW gets hv_map()'s L3 pages up to Aura's base, and iBoot
+     * arms CTRR ranges there; a secondary CPU takes an address size fault on an L2 block whose
+     * output range holds an armed range (memory.c, mmu_map(); trials 3 and 4).
+     */
+    {
+        int arm_io = adt_path_offset(adt, "/arm-io");
+        u32 ranges_len = 0;
+        const u32 *ranges = arm_io >= 0 ? adt_getprop(adt, arm_io, "ranges", &ranges_len) : NULL;
+        u32 mapped = 0;
+        for (u32 i = 0; ranges && i + 6 <= ranges_len / 4; i += 6) {
+            /* child (2 cells), parent (2 cells), size (2 cells), as mmu_map_mmio() reads them */
+            u64 base = ranges[i + 2] | ((u64)ranges[i + 3] << 32);
+            u64 size = ranges[i + 4] | ((u64)ranges[i + 5] << 32);
+            u64 start = ALIGN_DOWN(base, SZ_16K), end = ALIGN_UP(base + size, SZ_16K);
+            if (!size || start < 0x4000 || end > ram_base)
+                continue;
+            if (hv_map_hw(start, start, end - start) < 0) {
+                printf("HV: failed to map MMIO range [0x%lx, 0x%lx)\n", start, end);
+                standalone_mu_active = false;
+                return -1;
+            }
+            printf("HV: standalone MMIO range [0x%lx, 0x%lx)\n", start, end);
+            mapped++;
+        }
+        if (!mapped) {
+            printf("HV: standalone: no /arm-io ranges to map\n");
+            standalone_mu_active = false;
+            return -1;
+        }
+    }
+    if (ram_base < cur_boot_args.phys_base &&
+        hv_map_hw(ram_base, ram_base, cur_boot_args.phys_base - ram_base) < 0) {
+        printf("HV: failed to map RAM-LOW [0x%lx, 0x%lx)\n", ram_base, cur_boot_args.phys_base);
         standalone_mu_active = false;
         return -1;
     }
+    printf("HV: standalone RAM-LOW [0x%lx, 0x%lx) mapped\n", ram_base, cur_boot_args.phys_base);
     if (chip_id == T8103) {
         /* Apple T8103 apcie rejects Device-nGnRnE writes to PCIe BAR space with L2C
          * ACCESS_FAULT (INF=1). Map [0x6a0000000, 0x700000000) as Stage-2 Device-nGnRE
@@ -1752,6 +1889,7 @@ int hv_boot_windows_mu_standalone(void *mu_image, size_t mu_size)
 #ifdef WINDOWS_CPPC
     /* T8142 CPPC v3 DVFS (hv_cppc_t8142.c): Mu publishes _CPC only once this page is hooked. */
     bool cppc_on = hv_cppc_t8142_prepare() == 0;
+    hv_standalone_serror_check("CPPC");
 #endif
 
 #ifdef WINDOWS_TOUCHID
@@ -1762,6 +1900,7 @@ int hv_boot_windows_mu_standalone(void *mu_image, size_t mu_size)
      */
     if (chip_id == T8142 && hv_sep_j804_prepare() < 0)
         printf("HV: standalone Touch ID setup failed (non-fatal)\n");
+    hv_standalone_serror_check("Touch ID");
 #endif
 
     /*
@@ -1771,16 +1910,29 @@ int hv_boot_windows_mu_standalone(void *mu_image, size_t mu_size)
      */
     u8 n1_desc[HV_WINDOWS_N1_DESCRIPTOR_SIZE];
     bool n1_ok = false;
+#ifdef WINDOWS_N1_OFF
+    /*
+     * Makefile WINDOWS_N1_OFF=1: no N1 for this boot, as a launcher profile with "n1": "disabled".
+     * Nothing of N1's is touched, no /chosen/aura,windows-n1-v1 is written, and Mu publishes no
+     * AURA8130.
+     */
+    if (chip_id == T8142)
+        printf("HV: standalone N1 handoff off (WINDOWS_N1_OFF build)\n");
+#else
     if (chip_id == T8142) {
         int n1_rc = hv_windows_n1_acquire(n1_desc, sizeof(n1_desc));
         n1_ok = n1_rc == 0;
         printf("HV: standalone N1 handoff %s (rc=%d)\n", n1_ok ? "acquired" : "skipped", n1_rc);
+        hv_standalone_serror_check("N1");
     }
+#endif
 #ifdef WINDOWS_AUDIO
     /* J813 AOP audio (hv_audio_j813.c): DMA arena, dart-aop streams and handoff for AppleAopAudio. */
     if (hv_audio_j813_prepare() < 0)
         printf("HV: standalone audio setup failed (non-fatal)\n");
+    hv_standalone_serror_check("audio");
 #endif
+
 
     /*
      * Isolate Aura's own code/data/heap (including hv_fb_shadow, secondary EL2
@@ -1820,6 +1972,8 @@ int hv_boot_windows_mu_standalone(void *mu_image, size_t mu_size)
 
     memset(guest_adt, 0, adt_cap);
     memcpy(guest_adt, adt, cur_boot_args.devtree_size);
+    if (chip_id == T8142 && board_id == 0x24) /* J813 */
+        hv_standalone_guest_usb_j813(guest_adt, &guest_adt_size, adt_cap);
     if (chip_id == T8142) {
         struct windows_gpu_fw gpu_fw;
         if (hv_windows_gpu_fw_measure(&gpu_fw) &&
@@ -2001,6 +2155,8 @@ int hv_boot_windows_mu_standalone(void *mu_image, size_t mu_size)
            "size=0x%lx)\n",
            mu_base, guest_phys_base, mem_top, guest_ba, mu_size);
 #ifdef ESP_STAGE2
+    hv_standalone_serror_check("the guest's set-up");
+    winmu_log_guest_entered();
     hv_logstrip_start();
 #endif
     int ret = hv_start(mu_base, regs);

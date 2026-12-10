@@ -18,6 +18,10 @@
 #ifdef WINDOWS_TOUCHID
 #include "hv/windows/hv_sep_j804.h"
 #endif
+#include "hv/windows/winmu_log.h"
+#include "fb.h"
+#include "iodev.h"
+#include "string.h"
 #endif
 #include "kboot.h"
 #include "mitigations.h"
@@ -75,6 +79,21 @@ static char *boot_spec = NULL;
 #if defined(AURA_WINDOWS) && defined(ESP_STAGE2)
 /* winmu=<partition-uuid>;<path> (same spec format as rust_load_image()) */
 static char *winmu_spec = NULL;
+
+/*
+ * A winmu= boot that stops before the guest runs: say why on the panel, write the log to the
+ * ESP (aura-winmu-last.log), and hold the panel 20 s so it can be read, before the usual
+ * failure handling (a trial's reboot, or the proxy with the boot watchdog).
+ */
+static void winmu_fail(const char *why)
+{
+    fb_set_active(true);
+    printf("\nPayload: winmu stopped: %s\n", why);
+    winmu_log_save(why);
+    printf("Payload: winmu: holding this screen 20 s\n");
+    iodev_console_flush();
+    mdelay(20000);
+}
 extern int rust_load_image(const char *spec, void **image, size_t *size, bool *proxy_request,
                            char *trial, size_t trial_capacity);
 extern void rust_free_image(void *image, size_t size);
@@ -568,12 +587,23 @@ int payload_run(void)
         size_t mu_size = 0;
         next_stage.entry = NULL;
         printf("Payload: winmu=%s\n", winmu_spec);
+        {
+            char uuid[37];
+            const char *semi = strchr(winmu_spec, ';');
+            if (semi && semi - winmu_spec == 36) {
+                memcpy(uuid, winmu_spec, 36);
+                uuid[36] = 0;
+                winmu_log_arm(uuid);
+            }
+        }
         if (!nvme_init()) {
             printf("Payload: winmu NVMe init failed\n");
+            winmu_fail("NVMe init failed");
             return -1;
         }
         if (rust_load_image(winmu_spec, &mu_img, &mu_size, NULL, NULL, 0) || !mu_img || !mu_size) {
             printf("Payload: winmu could not read %s\n", winmu_spec);
+            winmu_fail("Mu could not be read"); /* while this stage's NVMe session is live */
             nvme_shutdown();
             return -1;
         }
@@ -586,30 +616,37 @@ int payload_run(void)
         secboot_measure("esp-winmu", mu_img, mu_size, SECBOOT_UNSIGNED);
         /*
          * Mu's ANS DXE, then Windows' AppleNvme, start ANS themselves and power nothing on.
-         * On T8142 nvme_shutdown() gates ANS's storage power off, so hand ANS on as for an XNU
-         * that starts it itself: controller shut down, firmware asleep, CPU stopped, ANS reset
-         * with its power and iBoot's SART entries kept, after a HELLO probe from cold.
+         * On T8142 nvme_shutdown() gates ANS's storage power off, so hand ANS on as iBoot
+         * does: controller shut down and disabled, RTKit quiesced, CPU left running. Mu's
+         * AppleNANDStorageDxe then takes its WAKE path, the only one seen to work on T8142
+         * (iBoot's session, and the host-launched resident's nvme_prepare_wake_handoff()).
+         * A stopped CPU would send Mu down its COLD path, which has not worked on J813.
          */
 #ifdef WINDOWS_TOUCHID
         /* Touch ID's xART store, while this stage still owns NVMe; Windows owns it afterwards. */
         if (chip_id == T8142 && hv_sep_j804_snapshot_xart_nvme() < 0)
             printf("Payload: winmu: no xART copy; Touch ID will run without xART\n");
 #endif
+        /*
+         * The log so far into aura-winmu-last.log, in this session: the last chance on T8142,
+         * where ANS does not start again once it is handed on. What follows goes to USB0.
+         */
+        winmu_log_save_at_handoff();
         bool ans_handed_on;
         if (chip_id == T8142) {
-            nvme_request_normal_shutdown();
-            nvme_quiesce_for_next = true;
-            ans_handed_on = nvme_cold_handoff(false, false) == 0;
+            ans_handed_on = nvme_prepare_wake_handoff(NULL) == 0;
         } else {
             ans_handed_on = nvme_shutdown();
         }
         if (!ans_handed_on) {
             printf("Payload: winmu: ANS could not be handed on to Mu\n");
             rust_free_image(mu_img, mu_size);
+            winmu_fail("ANS could not be handed on to Mu");
             return -1;
         }
         hv_boot_windows_mu_standalone(mu_img, mu_size);
         rust_free_image(mu_img, mu_size);
+        winmu_fail("the hypervisor refused to start the guest (see the HV: lines above)");
         return -1;
     }
 #endif

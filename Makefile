@@ -145,6 +145,12 @@ endif
 ifeq ($(WINDOWS_TOUCHID),1)
 CFG += WINDOWS_TOUCHID
 endif
+# Windows (T8142) winmu= boot: leave N1 Wi-Fi/Bluetooth alone (no whole-N1 acquisition, no
+# /chosen/aura,windows-n1-v1), as a launcher profile with "n1": "disabled". Without it the
+# standalone boot tries the experimental acquisition (launcher "j813-acquire-v1").
+ifeq ($(WINDOWS_N1_OFF),1)
+CFG += WINDOWS_N1_OFF
+endif
 # Windows (T8142) winmu= boot: give Windows a virtual EL2 (FEAT_NV2) so Hyper-V and WSL2 run.
 ifeq ($(WINDOWS_NESTED_EL2),1)
 CFG += WINDOWS_NESTED_EL2
@@ -344,7 +350,7 @@ HV_OBJECTS := $(patsubst %,hv/windows/%, \
 	gpu_t8152_g2.o gpu_t8152_g2_recipe.o gpu_t8152_uat.o hv_gpu.o \
 	input_model.o hv_input.o scanout_model.o hv_scanout.o \
 	hv_cppc.o hv_cppc_t8142.o hv_power.o hv_borealis_j804.o hv_audio_j804.o hv_audio_j813.o hv_pmp_j804.o hv_isp_j804.o hv_sep_j804.o hv_sdxc_j804.o hv_avd_j804.o hv_ave_j804.o hv_ane_j804.o j804_n1.o \
-	hv_logstrip.o windows_gpu_fw.o \
+	hv_logstrip.o winmu_log.o windows_gpu_fw.o \
 	mtp_scm.o mtp_dart_t8152.o hid_desc.o input_kbd.o input_tp.o input_ptp.o input_haptics.o mtp_bringup.o hv_mtp_t8152.o) \
 	hv/hv_vm.o hv/hv_virtio.o hv/hv_vuart.o hv/hv_wdt.o hv/hv_sprr.o
 endif

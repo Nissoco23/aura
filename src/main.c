@@ -258,6 +258,42 @@ void run_actions(void)
 #endif
 #endif
 
+#if defined(AURA_WINDOWS) && defined(ESP_STAGE2) && !defined(BRINGUP)
+    /*
+     * The Windows ESP Stage 2 runs without a host: bring USB up now as its console, so a passive
+     * reader on either Type-C port records this stage (the left-front one, USB0, also through the
+     * guest: hv_boot_windows_mu_standalone()). A proxy window that ran brought it up already.
+     */
+    if (!usb_up && !aura_debug_enabled() && !stage1_window_done) {
+        usb_init();
+        usb_iodev_init();
+        usb_up = true;
+        /*
+         * Nothing services a gadget's events but its writes, and the console writes only to a
+         * pipe the host has opened (DTR): without a loop like the proxy window's, the host's
+         * enumeration requests go unanswered and no device ever appears. Answer them for up to
+         * 8 s, until a reader opens a port (passive-serial-log.py looks every 0.2 s). After
+         * that its writes service the gadget, and in the guest the host tick does.
+         */
+        int ready = -1;
+        for (int i = 0; i < 8000 && ready < 0; i++) {
+            for (int j = 0; j < USB_IODEV_COUNT; j++) {
+                iodev_id_t iodev = IODEV_USB0 + j;
+                if (!iodev_get_usage(iodev))
+                    continue;
+                iodev_handle_events(iodev);
+                if (iodev_can_write(iodev))
+                    ready = j;
+            }
+            mdelay(1);
+        }
+        if (ready >= 0)
+            printf("Stage 2: USB console up, read on USB%d\n", ready);
+        else
+            printf("Stage 2: USB console up; no reader opened a port in 8 s\n");
+    }
+#endif
+
     printf("Checking for payloads...\n");
 
     bool payload_valid = payload_run() == 0;

@@ -12,6 +12,7 @@
 #include "string.h"
 #if defined(AURA_WINDOWS) && defined(ESP_STAGE2)
 #include "hv/windows/hv_logstrip.h"
+#include "hv/windows/winmu_log.h"
 #endif
 
 #ifdef DEBUG_IODEV
@@ -328,6 +329,7 @@ static void _iodev_console_write_helper(iodev_id_t iod, char prefix, const void 
 void iodev_console_write(const void *buf, size_t length)
 {
 #if defined(AURA_WINDOWS) && defined(ESP_STAGE2)
+    winmu_log_host(buf, length);
     if (mmu_active())
         hv_logstrip_host_write(buf, length);
 #endif

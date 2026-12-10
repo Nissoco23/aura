@@ -28,5 +28,12 @@ bool hv_windows_gpu_fw_measure(struct windows_gpu_fw *fw);
 /* Insert or overwrite a property in a writable ADT buffer copy. */
 bool hv_windows_adt_set_or_insert(u8 *buf, size_t *size, size_t capacity, const char *path,
                                   const char *name, const void *val, u32 val_len);
+/* The node at path in a writable ADT copy (offset into buf), and its parent's; -1 if absent. */
+int hv_windows_gadt_path(u8 *buf, size_t size, const char *path, int *parentp);
+/* Remove the node at path, children included, from a writable ADT copy. */
+bool hv_windows_gadt_remove(u8 *buf, size_t *size, const char *path);
+/* Drop str from the string list prop of the children of parent_path named prefix*. */
+u32 hv_windows_gadt_drop_string(u8 *buf, size_t *size, const char *parent_path,
+                                const char *prefix, const char *prop, const char *str);
 
 #endif
