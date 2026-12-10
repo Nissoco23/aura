@@ -1776,26 +1776,49 @@ int hv_boot_windows_mu_standalone(void *mu_image, size_t mu_size)
      * below the guest RAM window computed next.
      */
     /*
-     * MMIO up to DRAM, then RAM-LOW [ram_base, phys_base) as a mapping of its own, as the
-     * launcher maps it (proxyclient/aura/hv: HW:RAM-LOW). Only a mapping that starts in RAM-LOW
-     * gets hv_map()'s L3 pages up to Aura's base: in one [0x4000, phys_base) call RAM-LOW was
-     * built from L2 blocks, and iBoot arms CTRR ranges there. A secondary CPU takes an address
-     * size fault on an L2 block whose output range holds an armed range (memory.c, mmu_map()):
-     * Windows on cpu9 faulted so (DFSC 0x02, level 2) copying from 0x10000c44000 once the GPU
-     * was armed.
+     * MMIO exactly as the launcher maps it for route B (proxyclient/aura/hv: "Mapping MMIO
+     * range" for each /arm-io ranges entry), not [0x4000, phys_base): that passed the holes
+     * between the ranges through too, and an access there (speculative ones included, through
+     * whatever the guest's stage 1 maps as Normal memory) is an SError from the fabric instead
+     * of a stage-2 fault. Trials 5 and 8 took such an SError in Mu just after entry. Then
+     * RAM-LOW [ram_base, phys_base) as a mapping of its own, as the launcher's HW:RAM-LOW: only
+     * a mapping that starts in RAM-LOW gets hv_map()'s L3 pages up to Aura's base, and iBoot
+     * arms CTRR ranges there; a secondary CPU takes an address size fault on an L2 block whose
+     * output range holds an armed range (memory.c, mmu_map(); trials 3 and 4).
      */
-    u64 mmio_end = (ram_base > 0x4000 && ram_base < cur_boot_args.phys_base)
-                       ? ram_base
-                       : cur_boot_args.phys_base;
-    if (hv_map_hw(0x4000, 0x4000, mmio_end - 0x4000) < 0 ||
-        (mmio_end < cur_boot_args.phys_base &&
-         hv_map_hw(mmio_end, mmio_end, cur_boot_args.phys_base - mmio_end) < 0)) {
-        printf("HV: failed to map MMIO and RAM-LOW [0x4000, 0x%lx)\n", cur_boot_args.phys_base);
+    {
+        int arm_io = adt_path_offset(adt, "/arm-io");
+        u32 ranges_len = 0;
+        const u32 *ranges = arm_io >= 0 ? adt_getprop(adt, arm_io, "ranges", &ranges_len) : NULL;
+        u32 mapped = 0;
+        for (u32 i = 0; ranges && i + 6 <= ranges_len / 4; i += 6) {
+            /* child (2 cells), parent (2 cells), size (2 cells), as mmu_map_mmio() reads them */
+            u64 base = ranges[i + 2] | ((u64)ranges[i + 3] << 32);
+            u64 size = ranges[i + 4] | ((u64)ranges[i + 5] << 32);
+            u64 start = ALIGN_DOWN(base, SZ_16K), end = ALIGN_UP(base + size, SZ_16K);
+            if (!size || start < 0x4000 || end > ram_base)
+                continue;
+            if (hv_map_hw(start, start, end - start) < 0) {
+                printf("HV: failed to map MMIO range [0x%lx, 0x%lx)\n", start, end);
+                standalone_mu_active = false;
+                return -1;
+            }
+            printf("HV: standalone MMIO range [0x%lx, 0x%lx)\n", start, end);
+            mapped++;
+        }
+        if (!mapped) {
+            printf("HV: standalone: no /arm-io ranges to map\n");
+            standalone_mu_active = false;
+            return -1;
+        }
+    }
+    if (ram_base < cur_boot_args.phys_base &&
+        hv_map_hw(ram_base, ram_base, cur_boot_args.phys_base - ram_base) < 0) {
+        printf("HV: failed to map RAM-LOW [0x%lx, 0x%lx)\n", ram_base, cur_boot_args.phys_base);
         standalone_mu_active = false;
         return -1;
     }
-    printf("HV: standalone MMIO [0x4000, 0x%lx) and RAM-LOW [0x%lx, 0x%lx) mapped\n", mmio_end,
-           mmio_end, cur_boot_args.phys_base);
+    printf("HV: standalone RAM-LOW [0x%lx, 0x%lx) mapped\n", ram_base, cur_boot_args.phys_base);
     if (chip_id == T8103) {
         /* Apple T8103 apcie rejects Device-nGnRnE writes to PCIe BAR space with L2C
          * ACCESS_FAULT (INF=1). Map [0x6a0000000, 0x700000000) as Stage-2 Device-nGnRE
