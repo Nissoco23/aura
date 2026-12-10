@@ -74,7 +74,9 @@ extern u64 vuart_tx_overruns;
  * fast path in hv_exc_sync(), which does not take the big hypervisor lock, so
  * nine idle cores re-checking at 1 kHz contend with nothing.
  */
+#ifndef HV_WFI_WAKE_RATE
 #define HV_WFI_WAKE_RATE 250
+#endif
 
 DECLARE_SPINLOCK(bhl);
 
