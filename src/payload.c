@@ -599,7 +599,7 @@ int payload_run(void)
 #endif
         bool ans_handed_on;
         if (chip_id == T8142) {
-            ans_handed_on = nvme_prepare_wake_handoff() == 0;
+            ans_handed_on = nvme_prepare_wake_handoff(NULL) == 0;
         } else {
             ans_handed_on = nvme_shutdown();
         }
