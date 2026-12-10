@@ -1876,6 +1876,23 @@ int hv_boot_windows_mu_standalone(void *mu_image, size_t mu_size)
         return -1;
     }
     printf("HV: standalone RAM-LOW [0x%lx, 0x%lx) mapped\n", ram_base, cur_boot_args.phys_base);
+    /*
+     * The guest's serial port (/arm-io/uart0), as route B's launcher does (hv map_vuart(): a
+     * VUART hook over the page, TX to the CDC vUART). On T8142 the real uart0 is not usable after
+     * iBoot: Mu's first debug write to it (0x3a5200020) was an SError from the fabric in trial 8.
+     * No interrupt: the resident must not drive uart0's AIC line for a port it does not own.
+     */
+    {
+        int uart_path[8];
+        u64 uart_base = 0;
+        if (adt_path_offset_trace(adt, "/arm-io/uart0", uart_path) >= 0 &&
+            adt_get_reg(adt, uart_path, "reg", 0, &uart_base, NULL) == 0 && uart_base) {
+            hv_map_vuart(uart_base, 0, IODEV_USB0);
+            printf("HV: standalone VUART hook at 0x%lx\n", uart_base);
+        } else {
+            printf("HV: standalone: no /arm-io/uart0, guest serial unhooked\n");
+        }
+    }
     if (chip_id == T8103) {
         /* Apple T8103 apcie rejects Device-nGnRnE writes to PCIe BAR space with L2C
          * ACCESS_FAULT (INF=1). Map [0x6a0000000, 0x700000000) as Stage-2 Device-nGnRE
