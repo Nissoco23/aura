@@ -1816,7 +1816,13 @@ int hv_boot_windows_mu_standalone(void *mu_image, size_t mu_size)
      */
     if (chip_id == T8142 && board_id == 0x24 && iodev_get_usage(IODEV_USB0)) {
         uartproxy_iodev = IODEV_USB0;
-        printf("HV: standalone console stays on USB0 (left-front) through the guest\n");
+        /*
+         * Guest serial as route B's "serial": "cdc": the vUART's TX goes only to the CDC pipe
+         * (the cable shell), never on to the real uart0, which faults on T8142 (trial 8).
+         */
+        hv_windows_flags |= HV_WINDOWS_SERIAL_CDC;
+        printf("HV: standalone console stays on USB0 (left-front) through the guest; guest "
+               "serial on its CDC pipe\n");
     }
 #endif
     hv_standalone_serror_check("Stage 2's start (USB, NVMe, xART, ANS hand-off)");
