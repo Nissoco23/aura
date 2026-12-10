@@ -1389,6 +1389,52 @@ int hv_start(void *entry, u64 regs[4])
 
 static bool standalone_mu_active;
 
+/*
+ * Hide Type-C port idx from Mu in the guest ADT copy, as the launcher deletes a port's nodes:
+ * Mu finds a guest port by the node names usb-drd<idx> and atc-phy<idx>
+ * (AuraUsbAcpiPublisher.c), so turn the digit in each name into 'x' (same length).
+ */
+static void hv_standalone_hide_usb_port(u8 *gadt, u32 idx)
+{
+    static const char *const prefixes[] = {"usb-drd", "atc-phy", "dart-usb"};
+
+    for (size_t i = 0; i < ARRAY_SIZE(prefixes); i++) {
+        char path[48];
+        char name[33];
+        u32 len = 0;
+        snprintf(path, sizeof(path), "/arm-io/%s%u", prefixes[i], idx);
+        int node = adt_path_offset(gadt, path);
+        const char *old = node >= 0 ? adt_getprop(gadt, node, "name", &len) : NULL;
+        size_t plen = strlen(prefixes[i]);
+        if (!old || len <= plen || len > sizeof(name) - 1)
+            continue;
+        memcpy(name, old, len);
+        name[len] = 0;
+        name[plen] = 'x';
+        adt_setprop(gadt, node, "name", name, len);
+    }
+}
+
+/*
+ * Guest USB on a standalone T8142 boot, as a launcher profile's "usb": "j813-v1" (J815 alike):
+ * hv_init() released every port that is not Aura's proxy link to the guest in host mode. Mu
+ * gets the left-rear port (usb-drd1) only: the left-front port (usb-drd0) is the one a host
+ * cable uses for recovery, and stays hidden. A port Aura still drives as its proxy link is
+ * hidden too.
+ */
+static void hv_standalone_guest_usb_j813(u8 *gadt, size_t *size, size_t cap)
+{
+    u32 one = 1;
+
+    hv_standalone_hide_usb_port(gadt, 0);
+    if (uartproxy_iodev >= IODEV_USB0 && uartproxy_iodev < IODEV_USB0 + USB_IODEV_COUNT)
+        hv_standalone_hide_usb_port(gadt, (u32)(uartproxy_iodev - IODEV_USB0));
+    if (!hv_windows_adt_set_or_insert(gadt, size, cap, "/chosen", "aura,windows-usb-j813-v1",
+                                      &one, sizeof(one)))
+        printf("HV: standalone failed to insert /chosen/aura,windows-usb-j813-v1\n");
+    printf("HV: standalone USB: left-rear port (usb-drd1) to the guest; left-front kept from it\n");
+}
+
 bool hv_standalone_mu_active(void)
 {
     return standalone_mu_active;
@@ -1777,6 +1823,8 @@ int hv_boot_windows_mu_standalone(void *mu_image, size_t mu_size)
 
     memset(guest_adt, 0, adt_cap);
     memcpy(guest_adt, adt, cur_boot_args.devtree_size);
+    if (chip_id == T8142 && board_id == 0x24) /* J813 */
+        hv_standalone_guest_usb_j813(guest_adt, &guest_adt_size, adt_cap);
     if (chip_id == T8142) {
         struct windows_gpu_fw gpu_fw;
         if (hv_windows_gpu_fw_measure(&gpu_fw) &&
