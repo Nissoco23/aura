@@ -3,6 +3,7 @@
 #include "../../../build/build_cfg.h"
 #include "winmu_log.h"
 #include "malloc.h"
+#include "../../memory.h"
 #include "../../nvme.h"
 #include "string.h"
 #include "../../utils.h"
@@ -14,7 +15,22 @@
 
 int rust_esp_overwrite_log(const char *uuid, const char *name, const u8 *data, size_t len);
 
-/* Writers only reserve bytes with an atomic add: no lock, so a fault while logging cannot hang. */
+/*
+ * Writers only reserve bytes with an atomic add once the MMU is on: no lock, so a fault while
+ * logging cannot hang. Before that, memory is Device-nGnRnE and an atomic (LDADD) on it faults or
+ * never completes: the boot CPU, the only one printing then, adds plainly. (af5450a9 used the
+ * atomic from Stage 2's first printf, before the MMU, and its Stage 2 never got further.)
+ */
+static u64 ring_reserve(u64 *wp, u64 n)
+{
+    if (!mmu_active()) {
+        u64 at = *wp;
+        *wp = at + n;
+        return at;
+    }
+    return __atomic_fetch_add(wp, n, __ATOMIC_RELAXED);
+}
+
 static char host_ring[WINMU_HOST_RING];
 static char guest_ring[WINMU_GUEST_RING];
 static u64 host_wp, guest_wp;
@@ -25,9 +41,9 @@ static bool armed, guest_entered, saving;
 void winmu_log_host(const void *buf, size_t len)
 {
     const char *p = buf;
-    if (!p || !len || saving)
+    if (!p || !len || saving || (!mmu_active() && !is_boot_cpu()))
         return;
-    u64 at = __atomic_fetch_add(&host_wp, len, __ATOMIC_RELAXED);
+    u64 at = ring_reserve(&host_wp, len);
     for (size_t i = 0; i < len; i++)
         host_ring[(at + i) % WINMU_HOST_RING] = p[i];
 }
@@ -37,11 +53,11 @@ void winmu_log_guest_putc(u8 c)
     if (c == '\r')
         return;
     if (guest_line_start) {
-        u64 at = __atomic_fetch_add(&guest_wp, 4, __ATOMIC_RELAXED);
+        u64 at = ring_reserve(&guest_wp, 4);
         for (int i = 0; i < 4; i++)
             guest_ring[(at + i) % WINMU_GUEST_RING] = "mu| "[i];
     }
-    u64 at = __atomic_fetch_add(&guest_wp, 1, __ATOMIC_RELAXED);
+    u64 at = ring_reserve(&guest_wp, 1);
     guest_ring[at % WINMU_GUEST_RING] = (c == '\n' || (c >= 0x20 && c < 0x7f)) ? (char)c : '.';
     guest_line_start = c == '\n';
 }
@@ -71,8 +87,9 @@ static size_t ring_copy(char *dst, const char *ring, size_t ring_size, u64 wp)
     return n;
 }
 
-int winmu_log_save(const char *why)
+static int winmu_log_write(const char *why, bool handoff)
 {
+    bool handoff_failed = false;
     if (!armed || saving)
         return -1;
     if (guest_entered) {
@@ -94,8 +111,8 @@ int winmu_log_save(const char *why)
         return -1;
     }
     /* Snapshot before the save's own prints (NVMe, FAT) land in the ring. */
-    u64 hwp = __atomic_load_n(&host_wp, __ATOMIC_RELAXED);
-    u64 gwp = __atomic_load_n(&guest_wp, __ATOMIC_RELAXED);
+    u64 hwp = host_wp;
+    u64 gwp = guest_wp;
     size_t n = 0;
     memcpy(out + n, magic, sizeof(magic) - 1);
     n += sizeof(magic) - 1;
@@ -113,15 +130,39 @@ int winmu_log_save(const char *why)
     int ret = -1;
     if (!own_session && !nvme_init()) {
         printf("winmu-log: NVMe did not come up; nothing written\n");
+        /* ANS as nvme_init() left it: Mu gets it only if it is still a running, quiesced CPU. */
+        if (handoff && nvme_prepare_wake_handoff(NULL) < 0) {
+            printf("winmu-log: ANS could not be handed on to Mu again\n");
+            handoff_failed = true;
+        }
     } else {
         ret = rust_esp_overwrite_log(esp_uuid, WINMU_LOG_FILE, (const u8 *)out, n);
-        if (!own_session && !nvme_shutdown())
+        if (handoff) {
+            /* Hand ANS on to Mu again as the payload did: quiesced, its CPU running. */
+            if (nvme_prepare_wake_handoff(NULL) < 0) {
+                printf("winmu-log: ANS could not be handed on to Mu again\n");
+                handoff_failed = true;
+            }
+        } else if (!own_session && !nvme_shutdown()) {
             printf("winmu-log: NVMe shutdown after the log not confirmed\n");
+        }
     }
     saving = false;
     free(out);
     printf("winmu-log: %s\n", ret ? "not written" : "written");
+    if (handoff_failed)
+        return -2;
     return ret;
+}
+
+int winmu_log_save(const char *why)
+{
+    return winmu_log_write(why, false);
+}
+
+int winmu_log_save_at_guest_start(void)
+{
+    return winmu_log_write("guest start: this boot reached the hand-over to Mu", true);
 }
 
 #else /* !ESP_STAGE2: no ESP log outside the ESP Stage 2 */
@@ -149,6 +190,11 @@ void winmu_log_guest_entered(void)
 int winmu_log_save(const char *why)
 {
     UNUSED(why);
+    return -1;
+}
+
+int winmu_log_save_at_guest_start(void)
+{
     return -1;
 }
 
