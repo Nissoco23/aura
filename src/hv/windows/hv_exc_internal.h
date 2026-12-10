@@ -503,6 +503,8 @@ extern u32 t8142_undef_vec_count;
 extern u64 el0_sync_pass_cpu[MAX_CPUS];
 extern u64 el1_sync_pass_cpu[MAX_CPUS];
 extern u64 wfi_trap_count[MAX_CPUS];
+/* Held guest WFIs that ended with a physical IRQ pending (ISR_EL1.I). */
+extern u64 wfi_irq_wake_count[MAX_CPUS];
 extern bool wfi_trap_logged;
 
 const char *hv_absent_pmu_chip(void);

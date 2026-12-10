@@ -1664,6 +1664,7 @@ static u64 hv_nt_psloadedmodulelist_rva(void)
  * difference between "this core is waiting" and "this core is gone".
  */
 u64 wfi_trap_count[MAX_CPUS];
+u64 wfi_irq_wake_count[MAX_CPUS];
 bool wfi_trap_logged;
 
 static void hv_report_t8142_wfi_traps(void)
@@ -1672,7 +1673,7 @@ static void hv_report_t8142_wfi_traps(void)
     for (int cpu = 0; cpu < MAX_CPUS; cpu++) {
         if (cpu > 0 && !smp_is_alive(cpu))
             continue;
-        printf(" cpu%d=%ld", cpu, wfi_trap_count[cpu]);
+        printf(" cpu%d=%ld/irq%ld", cpu, wfi_trap_count[cpu], wfi_irq_wake_count[cpu]);
     }
     printf("\n");
 }

@@ -2556,7 +2556,40 @@ static bool hv_handle_wfx(struct exc_info *ctx)
         hv_arm_wfi_wake();
         if (hv_nv2_cpu_in_vm())
             hv_nv2_child_sync_tick();
+#ifdef ENABLE_NATIVE_AIC_PASSTHROUGH
+        {
+            /*
+             * Native AIC passthrough clears HCR_EL2.IMO, so a device IRQ (the
+             * GPU's completion, say) is routed to EL1.  Whether such an IRQ
+             * ends a WFI the core executes at EL2 is not something the
+             * architecture lets us rely on: an interrupt routed below the
+             * current EL is masked here, unlike one merely masked by
+             * PSTATE.I.  If it does not, the guest's IRQ waits for this
+             * core's next FIQ or the HV_WFI_WAKE_RATE bound (4 ms).
+             *
+             * Route IRQs to EL2 for the wait only.  PSTATE.I stays set at EL2
+             * (hv_exc_entry unmasks SErrors only), so nothing is taken here:
+             * the pending IRQ just ends the WFI, the guest's HCR is restored
+             * below, and the IRQ is taken at EL1 after the ERET.
+             */
+            u64 held_hcr = mrs(HCR_EL2);
+            bool route_wake = hv_native_aic_windows_ready() && !(held_hcr & HCR_IMO);
+
+            if (route_wake) {
+                hv_write_hcr(held_hcr | HCR_IMO);
+                sysop("isb");
+            }
+            cpu_wfi_stateless();
+            if (mrs(ISR_EL1) & BIT(7))
+                wfi_irq_wake_count[smp_id()]++;
+            if (route_wake) {
+                hv_write_hcr(held_hcr);
+                sysop("isb");
+            }
+        }
+#else
         cpu_wfi_stateless();
+#endif
     }
 
     /*
