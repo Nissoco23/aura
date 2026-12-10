@@ -1880,15 +1880,20 @@ int hv_boot_windows_mu_standalone(void *mu_image, size_t mu_size)
      * The guest's serial port (/arm-io/uart0), as route B's launcher does (hv map_vuart(): a
      * VUART hook over the page, TX to the CDC vUART). On T8142 the real uart0 is not usable after
      * iBoot: Mu's first debug write to it (0x3a5200020) was an SError from the fabric in trial 8.
-     * No interrupt: the resident must not drive uart0's AIC line for a port it does not own.
+     * With uart0's interrupt, as route B passes it on J813: Windows' serial driver (the
+     * cable shell) waits for it, and is silent without it.
      */
     {
         int uart_path[8];
         u64 uart_base = 0;
-        if (adt_path_offset_trace(adt, "/arm-io/uart0", uart_path) >= 0 &&
-            adt_get_reg(adt, uart_path, "reg", 0, &uart_base, NULL) == 0 && uart_base) {
-            hv_map_vuart(uart_base, 0, IODEV_USB0);
-            printf("HV: standalone VUART hook at 0x%lx\n", uart_base);
+        int uart = adt_path_offset_trace(adt, "/arm-io/uart0", uart_path);
+        if (uart >= 0 && adt_get_reg(adt, uart_path, "reg", 0, &uart_base, NULL) == 0 &&
+            uart_base) {
+            u32 irq_len = 0;
+            const u32 *irqs = adt_getprop(adt, uart, "interrupts", &irq_len);
+            int irq = irqs && irq_len >= 4 ? (int)irqs[0] : 0;
+            hv_map_vuart(uart_base, irq, IODEV_USB0);
+            printf("HV: standalone VUART hook at 0x%lx irq %d\n", uart_base, irq);
         } else {
             printf("HV: standalone: no /arm-io/uart0, guest serial unhooked\n");
         }
