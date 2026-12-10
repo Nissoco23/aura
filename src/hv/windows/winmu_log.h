@@ -7,9 +7,10 @@
 /*
  * ESP Stage 2 winmu boot log (ESP_STAGE2 Windows builds): Aura's console and the guest's UART
  * bytes are kept in two RAM rings from Stage 2's start. Before a reboot that ends a boot which
- * never entered the guest, and at every guest start, they are written into the existing file aura-winmu-last.log at the
- * root of the Aurora ESP, in place (rust_esp_overwrite_log()). Once the guest has run, its own
- * storage driver owns ANS and nothing is written to the disk: USB0's console has the log then.
+ * never entered the guest, and at every ANS hand-over to Mu, they are written into the existing file aura-winmu-last.log at the
+ * root of the Aurora ESP, in place (rust_esp_overwrite_log()), and only inside this stage's own
+ * live ANS session: once ANS is handed on to Mu it is never started again for a log. USB0's
+ * console has what comes after.
  */
 #define WINMU_LOG_FILE "aura-winmu-last.log"
 
@@ -22,11 +23,9 @@ void winmu_log_guest_entered(void);
 /* Write the log to the ESP if this boot may (armed, guest never entered). 0 when written. */
 int winmu_log_save(const char *why);
 /*
- * The guest-start boundary, after the hypervisor's set-up and before guest RAM is placed: write
- * the log on every boot (NVMe started again from Mu's WAKE state, then handed on to Mu again).
- * 0 when written, -1 when not written (the boot goes on), -2 when ANS could not be handed on to
- * Mu again (the boot must not go on).
+ * Every winmu boot, in its own ANS session just before the payload hands ANS on to Mu (the only
+ * session a T8142 boot gets: a quiesced ANS does not start again). 0 when written.
  */
-int winmu_log_save_at_guest_start(void);
+int winmu_log_save_at_handoff(void);
 
 #endif

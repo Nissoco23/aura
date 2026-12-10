@@ -603,8 +603,8 @@ int payload_run(void)
         }
         if (rust_load_image(winmu_spec, &mu_img, &mu_size, NULL, NULL, 0) || !mu_img || !mu_size) {
             printf("Payload: winmu could not read %s\n", winmu_spec);
+            winmu_fail("Mu could not be read"); /* while this stage's NVMe session is live */
             nvme_shutdown();
-            winmu_fail("Mu could not be read");
             return -1;
         }
         /* ESP files carry no signature: enforce the same verified-handoff policy as boot=. */
@@ -627,6 +627,11 @@ int payload_run(void)
         if (chip_id == T8142 && hv_sep_j804_snapshot_xart_nvme() < 0)
             printf("Payload: winmu: no xART copy; Touch ID will run without xART\n");
 #endif
+        /*
+         * The log so far into aura-winmu-last.log, in this session: the last chance on T8142,
+         * where ANS does not start again once it is handed on. What follows goes to USB0.
+         */
+        winmu_log_save_at_handoff();
         bool ans_handed_on;
         if (chip_id == T8142) {
             ans_handed_on = nvme_prepare_wake_handoff(NULL) == 0;

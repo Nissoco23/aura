@@ -87,9 +87,8 @@ static size_t ring_copy(char *dst, const char *ring, size_t ring_size, u64 wp)
     return n;
 }
 
-static int winmu_log_write(const char *why, bool handoff)
+static int winmu_log_write(const char *why)
 {
-    bool handoff_failed = false;
     if (!armed || saving)
         return -1;
     if (guest_entered) {
@@ -125,44 +124,33 @@ static int winmu_log_write(const char *why, bool handoff)
     n += sizeof(guest_hdr) - 1;
     n += ring_copy(out + n, guest_ring, WINMU_GUEST_RING, gwp);
 
-    saving = true;
-    bool own_session = nvme_session_live();
-    int ret = -1;
-    if (!own_session && !nvme_init()) {
-        printf("winmu-log: NVMe did not come up; nothing written\n");
-        /* ANS as nvme_init() left it: Mu gets it only if it is still a running, quiesced CPU. */
-        if (handoff && nvme_prepare_wake_handoff(NULL) < 0) {
-            printf("winmu-log: ANS could not be handed on to Mu again\n");
-            handoff_failed = true;
-        }
-    } else {
-        ret = rust_esp_overwrite_log(esp_uuid, WINMU_LOG_FILE, (const u8 *)out, n);
-        if (handoff) {
-            /* Hand ANS on to Mu again as the payload did: quiesced, its CPU running. */
-            if (nvme_prepare_wake_handoff(NULL) < 0) {
-                printf("winmu-log: ANS could not be handed on to Mu again\n");
-                handoff_failed = true;
-            }
-        } else if (!own_session && !nvme_shutdown()) {
-            printf("winmu-log: NVMe shutdown after the log not confirmed\n");
-        }
+    /*
+     * Only inside this stage's own ANS session: on T8142 ANS does not start a second time once
+     * this stage quiesced it for Mu (trial 7: no warm or cold handshake, then held down until a
+     * reboot). Without a live session nothing is written.
+     */
+    if (!nvme_session_live()) {
+        printf("winmu-log: no live NVMe session (ANS is Mu's now); not writing %s\n",
+               WINMU_LOG_FILE);
+        free(out);
+        return -1;
     }
+    saving = true;
+    int ret = rust_esp_overwrite_log(esp_uuid, WINMU_LOG_FILE, (const u8 *)out, n);
     saving = false;
     free(out);
     printf("winmu-log: %s\n", ret ? "not written" : "written");
-    if (handoff_failed)
-        return -2;
     return ret;
 }
 
 int winmu_log_save(const char *why)
 {
-    return winmu_log_write(why, false);
+    return winmu_log_write(why);
 }
 
-int winmu_log_save_at_guest_start(void)
+int winmu_log_save_at_handoff(void)
 {
-    return winmu_log_write("guest start: this boot reached the hand-over to Mu", true);
+    return winmu_log_write("ANS hand-over to Mu: this boot read Mu and is starting the hypervisor");
 }
 
 #else /* !ESP_STAGE2: no ESP log outside the ESP Stage 2 */
@@ -193,7 +181,7 @@ int winmu_log_save(const char *why)
     return -1;
 }
 
-int winmu_log_save_at_guest_start(void)
+int winmu_log_save_at_handoff(void)
 {
     return -1;
 }

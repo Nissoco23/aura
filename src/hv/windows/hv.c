@@ -1853,18 +1853,6 @@ int hv_boot_windows_mu_standalone(void *mu_image, size_t mu_size)
     hv_standalone_serror_check("audio");
 #endif
 
-#ifdef ESP_STAGE2
-    /*
-     * Every standalone boot leaves its set-up log in aura-winmu-last.log, here, before guest RAM
-     * is placed (the save's NVMe session and FAT reads use Aura's heap). Then ANS goes back to
-     * Mu as the payload handed it. A write that fails costs nothing; an ANS that cannot be
-     * handed on again refuses the guest.
-     */
-    if (winmu_log_save_at_guest_start() == -2) {
-        standalone_mu_active = false;
-        return -1;
-    }
-#endif
 
     /*
      * Isolate Aura's own code/data/heap (including hv_fb_shadow, secondary EL2
