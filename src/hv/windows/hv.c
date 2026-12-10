@@ -26,6 +26,7 @@
 #include "hv_platform.h"
 #include "hv_power.h"
 #include "hv_scanout.h"
+#include "hv_sep_j804.h"
 #include "windows_gpu_fw.h"
 #include "malloc.h"
 #include "memory.h"
@@ -937,6 +938,19 @@ static bool handle_zero_page_read(struct exc_info *ctx, u64 addr, u64 *val, bool
 
 static void hv_t8103_prepare_board(bool standalone);
 
+/*
+ * Run while hv_init() holds the NVMe session it restarted for Mu (nvme_prepare_wake_handoff()).
+ * Touch ID: copy the SEP's xART .gl store now; Windows' AppleNvme owns the SSD afterwards, so it
+ * is served read-only from this copy (hv_sep_j804_xart_hvc()).
+ */
+static void hv_windows_while_nvme_live(void)
+{
+#ifdef WINDOWS_TOUCHID
+    if (chip_id == T8142 && hv_sep_j804_snapshot_xart_nvme() < 0)
+        printf("HV: T8142: no xART copy; Touch ID runs without xART\n");
+#endif
+}
+
 int hv_init(void)
 {
     const struct hv_soc_caps *caps = hv_soc_caps_get();
@@ -976,7 +990,7 @@ int hv_init(void)
      * that read its ESP (Stage 1 before a host chainload) powered ANS off; start it again and
      * quiesce it for Mu. A failure is reported here and Mu reports its own storage bring-up.
      */
-    if (chip_id == T8142 && nvme_prepare_wake_handoff())
+    if (chip_id == T8142 && nvme_prepare_wake_handoff(hv_windows_while_nvme_live))
         printf("HV: T8142: ANS could not be prepared for Mu's WAKE path; Mu may find no disk\n");
 
     if (chip_id != T8103)
@@ -2000,6 +2014,16 @@ static int hv_start_session(void *entry, u64 regs[4])
             return -1;
         }
     }
+
+#ifdef WINDOWS_TOUCHID
+    /*
+     * Touch ID on a host-launched T8142 boot (hv_sep_j804.c): SEP mailbox and GPIO aliases, the
+     * read-only handoff and the dart-sep DMA arena, on top of the host's broad mappings, as the
+     * standalone boot does. Its buffers come from Aura's heap, below guest RAM. Not fatal.
+     */
+    if (chip_id == T8142 && !hv_standalone_mu_active() && hv_sep_j804_prepare() < 0)
+        printf("HV: T8142: Touch ID setup failed (non-fatal)\n");
+#endif
 
     /* T8152: wire Borealis pass-through BEFORE stage-2 verification, then verify. */
     if (caps->needs_t8152_preflight &&

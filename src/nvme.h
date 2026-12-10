@@ -14,7 +14,8 @@ extern bool nvme_quiesce_for_next;
 bool nvme_shutdown(void);
 int nvme_cold_handoff(bool idle, bool no_probe);
 /* T8142: ANS's CPU left running and RTKit quiesced for an OS loader's WAKE (Mu); 0 when ready. */
-int nvme_prepare_wake_handoff(void);
+/* while_live (may be NULL) runs once while this call holds the restarted NVMe session. */
+int nvme_prepare_wake_handoff(void (*while_live)(void));
 /* Post-M4: how a stage that powered ANS off tells the next one to start it again. */
 bool nvme_post_m4(void);
 bool nvme_post_m4_passed_off(void);

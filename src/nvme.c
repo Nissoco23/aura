@@ -2214,7 +2214,7 @@ static int nvme_t8142_storage_gate_off(void)
     return -1;
 }
 
-int nvme_prepare_wake_handoff(void)
+int nvme_prepare_wake_handoff(void (*while_live)(void))
 {
     if (chip_id != T8142 || !nvme_post_m4())
         return 0;
@@ -2270,6 +2270,9 @@ int nvme_prepare_wake_handoff(void)
         printf("nvme: wake handoff: ANS didn't start\n");
         return -1;
     }
+    /* The only point this resident owns a running NVMe session: Windows owns it afterwards. */
+    if (while_live)
+        while_live();
     nvme_request_normal_shutdown();
     if (!nvme_shutdown()) {
         printf("nvme: wake handoff: ANS couldn't be quiesced\n");
