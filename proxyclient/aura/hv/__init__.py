@@ -128,6 +128,8 @@ class HV(Reloadable):
         self.windows_usb = "disabled"
         self.windows_gpu = "off"
         self.windows_usb_removed = []
+        # J813/J815/J516c USB-C handoff: the Type-C ports the guest keeps (usb_c_ports() records).
+        self.windows_usb_guest_ports = []
         self.windows_n1 = "disabled"
         self.windows_mtp = "disabled"
         self.windows_cpufreq = "disabled"
@@ -2265,6 +2267,26 @@ class HV(Reloadable):
             print(f"Windows guest ADT: removed {path}" if mask else
                   f"Windows USB disabled: removed {path}")
 
+    def _report_windows_usb_ports(self):
+        """After the proxy's port left the guest ADT: name the Type-C ports Mu brings up in host
+        mode and Windows' USBXHCI then drives (DSDT XHC<n>), and the one that stays the proxy's
+        device-mode link, by where they are on the case.  Diagnostic only."""
+        from ..windows import usb_c_ports
+        self.windows_usb_guest_ports = usb_c_ports(self.adt)
+        proxy = None
+        if self.iodev >= IODEV.USB0:
+            idx = self.iodev - IODEV.USB0
+            proxy = f"usb-drd{idx}"
+        for port in self.windows_usb_guest_ports:
+            print(f"Windows USB {self.windows_usb}: guest host port {port['controller']} "
+                  f"(port-number {port['port_number']}, {port['location'] or 'location unknown'}),"
+                  f" xHCI {port['xhci']} AIC line {port['aic_line']} -> DSDT XHC{port['index']}")
+        if proxy:
+            print(f"Windows USB {self.windows_usb}: {proxy} stays the proxy's device-mode link")
+        if not self.windows_usb_guest_ports:
+            print(f"Windows USB {self.windows_usb}: WARNING: no Type-C data port is left for the "
+                  "guest; Windows will see no xHCI")
+
     def set_windows_usb_handshake(self, value):
         """D4: after the resident's ATTACH returned 0, add /chosen/aura,windows-usb-v1 (40
         bytes, aura.windows.usb_handshake) so Mu publishes XHC1.  The guest sees it when
@@ -2558,6 +2580,9 @@ class HV(Reloadable):
                 del self.adt[name]
             except KeyError:
                 pass
+
+        if self.windows and self.windows_usb in ("j813-v1", "j815-v1", "j516c-v1"):
+            self._report_windows_usb_ports()
 
         if not self.smp:
             for cpu in list(self.adt["cpus"]):
